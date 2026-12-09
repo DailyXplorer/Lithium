@@ -235,9 +235,9 @@ extension BrowserTests {
     /// Site settings… opens one site's settings: its permissions and its cookies.
     @Test func siteInfoOpensTheSiteSettings() async throws {
         let browser = Browser()
-        browser.permissions.set(.allow, for: .camera, host: "www.example.com")
-        defer { browser.permissions.set(nil, for: .camera, host: "www.example.com") }
-        browser.openSettings(section: "site/www.example.com")
+        browser.permissions.set(.allow, for: .camera, origin: "https://www.example.com")
+        defer { browser.permissions.set(nil, for: .camera, origin: "https://www.example.com") }
+        browser.openSettings(section: "site/https%3A%2F%2Fwww.example.com")
         let tab = try #require(browser.commandWindow.selectedTab)
         defer { browser.close(tab) }
         var page: [String: Any]?
@@ -289,6 +289,99 @@ extension BrowserTests {
             }
             window.contentView = nil
         }
+    }
+
+    /// A permission granted through Site Info -> Site settings on a non-standard port is keyed by
+    /// the exact same origin WebKit passes in `WKSecurityOrigin`, and never leaks to another port.
+    @Test func sitePanelGrantMatchesWebKitSecurityOriginWithNonStandardPort() async throws {
+        @MainActor
+        final class OriginCatcher: NSObject, WKScriptMessageHandler {
+            var frame: WKFrameInfo?
+            func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+                frame = message.frameInfo
+            }
+        }
+
+        func captureFrame(at url: URL) async throws -> WKFrameInfo {
+            let catcher = OriginCatcher()
+            let configuration = WKWebViewConfiguration()
+            configuration.userContentController.add(catcher, name: "origin")
+            let webView = WKWebView(frame: .zero, configuration: configuration)
+            let load = PageLoad()
+            webView.navigationDelegate = load
+            webView.load(URLRequest(url: url))
+            try await load.wait()
+            for _ in 0..<50 where catcher.frame == nil { try await Task.sleep(for: .milliseconds(20)) }
+            return try #require(catcher.frame)
+        }
+
+        let html = "<script>window.webkit.messageHandlers.origin.postMessage('hi')</script>"
+        let (listenerA, baseA) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", html)])
+        defer { listenerA.cancel() }
+        let (listenerB, baseB) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", html)])
+        defer { listenerB.cancel() }
+
+        let frameA = try await captureFrame(at: baseA)
+        let frameB = try await captureFrame(at: baseB)
+        let originA = try #require(SitePermissions.origin(for: baseA))
+        let originB = try #require(SitePermissions.origin(for: baseB))
+        #expect(originA != originB)
+        #expect(SitePermissions.origin(protocol: frameA.securityOrigin.protocol, host: frameA.securityOrigin.host, port: frameA.securityOrigin.port) == originA)
+        #expect(SitePermissions.origin(protocol: frameB.securityOrigin.protocol, host: frameB.securityOrigin.host, port: frameB.securityOrigin.port) == originB)
+
+        let browser = Browser()
+        defer {
+            browser.permissions.set(nil, for: .camera, origin: originA)
+            browser.permissions.set(nil, for: .camera, origin: originB)
+        }
+        let pageTab = browser.newTab(url: baseA)
+        defer { browser.close(pageTab) }
+        let deadlineLoad = Date().addingTimeInterval(15)
+        while pageTab.url?.port != baseA.port, Date() < deadlineLoad { try await Task.sleep(for: .milliseconds(50)) }
+
+        // Open Site settings using the exact route SiteInfoPanel builds for this tab's URL.
+        let info = SiteInfo(url: try #require(pageTab.url), store: pageTab.dataStore)
+        browser.openSettings(section: SiteInfoPanel.settingsSection(for: pageTab.url, fallbackHost: info.host))
+        let settingsTab = try #require(browser.commandWindow.selectedTab)
+        defer { browser.close(settingsTab) }
+
+        var heading: String?
+        let deadline = Date().addingTimeInterval(15)
+        while heading == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            heading = try? await settingsTab.webView.callAsyncJavaScript("""
+                const select = document.querySelector('#site-permissions .row select');
+                if (!select) return null;
+                select.value = 'allow';
+                select.dispatchEvent(new Event('change'));
+                return document.querySelector('#site-host').textContent;
+                """, contentWorld: .page) as? String
+        }
+        #expect(heading == originA)
+
+        let waitGrant = Date().addingTimeInterval(10)
+        while browser.permissions.decisions(for: originA, privateSession: nil)[.camera] != .allow, Date() < waitGrant {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(browser.permissions.decisions(for: originA, privateSession: nil) == [.camera: .allow])
+
+        // WebKit presenting frameA's WKSecurityOrigin gets an immediate grant with no prompt.
+        let decisionA = await pageTab.webView(pageTab.webView, decideMediaCapturePermissionsFor: frameA.securityOrigin, initiatedBy: frameA, type: .camera)
+        #expect(decisionA == .grant)
+        #expect(browser.permissions.pending.isEmpty)
+
+        // WebKit presenting frameB's WKSecurityOrigin (same host, different port) still prompts.
+        let decisionB = Task {
+            await pageTab.webView(pageTab.webView, decideMediaCapturePermissionsFor: frameB.securityOrigin, initiatedBy: frameB, type: .camera)
+        }
+        let waitPrompt = Date().addingTimeInterval(10)
+        while !browser.permissions.pending.contains(where: { $0.tabID == pageTab.id }), Date() < waitPrompt {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let promptB = try #require(browser.permissions.pending.first { $0.tabID == pageTab.id })
+        #expect(promptB.origin == originB)
+        browser.permissions.dismiss(promptB)
+        #expect(await decisionB.value == .deny)
     }
 
     /// The rule count and the list sources wait behind Details; the update action stays up front.

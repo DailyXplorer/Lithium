@@ -85,9 +85,10 @@ struct TabMemoryTests {
         let other = browser.newTab(url: URL(string: "data:text/html,other")!)
         defer { browser.close(other) }
         let host = "camera.example"
-        defer { browser.permissions.set(nil, for: .camera, host: host) }
+        let origin = "https://\(host)"
+        defer { browser.permissions.set(nil, for: .camera, origin: origin) }
         browser.appLinks.appOpening = { _ in URL(fileURLWithPath: "/Applications/Example.app") }
-        let asked = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id) }
+        let asked = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id) }
         let linked = Task { await browser.appLinks.open(URL(string: "example-app:join")!, from: host, tabID: tab.id, isPrivate: false) }
         #expect(await waitUntil(10) {
             browser.permissions.pending.contains { $0.tabID == tab.id } && browser.appLinks.pending.contains { $0.tabID == tab.id }

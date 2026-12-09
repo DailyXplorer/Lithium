@@ -207,9 +207,9 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             // Open pages of the site keep theirs until their next load.
             if let host = value as? String { browser.privacy.removeAllowedPages(host: host) }
         case "setPermission":
-            if let entry = value as? [String: String], let host = entry["host"],
+            if let entry = value as? [String: String], let origin = entry["origin"] ?? entry["host"],
                let kind = entry["kind"].flatMap(PermissionKind.init(rawValue:)) {
-                browser.permissions.set(entry["decision"].flatMap(PermissionDecision.init(rawValue:)), for: kind, host: host)
+                browser.permissions.set(entry["decision"].flatMap(PermissionDecision.init(rawValue:)), for: kind, origin: origin)
             }
         case "removeAppLink":
             // Asks again next time: "Always allow" is all that is remembered.
@@ -217,7 +217,9 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 browser.appLinks.set(false, scheme: scheme, host: host)
             }
         case "site", "clearSiteData":
-            guard let host = value as? String, !host.isEmpty else { return (nil, "No site") }
+            guard let raw = value as? String, !raw.isEmpty else { return (nil, "No site") }
+            let host = SitePermissions.host(of: raw)
+            guard !host.isEmpty else { return (nil, "No site") }
             // Spaces that keep their own cookies hold the site's data apart from the default store.
             let infos = browser.siteDataStores.map { SiteInfo(host: host, store: $0) }
             for info in infos { await info.load() }
@@ -517,9 +519,13 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 },
                 "allowedPages": browser.privacy.allowedPages.keys.sorted(),
             ],
-            "permissions": browser.permissions.decisions.keys.sorted().map { host in
-                var entry: [String: String] = ["host": host]
-                for (kind, decision) in browser.permissions.decisions[host] ?? [:] { entry[kind.rawValue] = decision.rawValue }
+            "permissions": browser.permissions.decisions.keys.sorted().map { origin in
+                var entry: [String: String] = [
+                    "origin": origin,
+                    "label": SitePermissions.displayName(for: origin),
+                    "host": SitePermissions.host(of: origin),
+                ]
+                for (kind, decision) in browser.permissions.decisions[origin] ?? [:] { entry[kind.rawValue] = decision.rawValue }
                 return entry
             },
             "appLinks": browser.appLinks.allowed.keys.sorted().flatMap { host in

@@ -393,10 +393,25 @@
   let pollTimer = null;
   let lastState = null;
 
-  // One site's settings live at #site/<host>, under Site Permissions in the sidebar.
+  // One site's settings live at #site/<encoded-origin-or-host>, under Site Permissions in the sidebar.
+  const siteTarget = () => {
+    const hash = location.hash.slice(1);
+    if (!hash.startsWith('site/')) return '';
+    try { return decodeURIComponent(hash.slice(5)); } catch { return ''; }
+  };
+  const isOrigin = (value) => value.includes('://');
   const siteHost = () => {
-    const [id, host] = location.hash.slice(1).split('/');
-    return id === 'site' && host ? decodeURIComponent(host) : '';
+    const target = siteTarget();
+    if (!target) return '';
+    if (!isOrigin(target)) return target;
+    try { return new URL(target).hostname.replace(/^\[|\]$/g, ''); } catch { return target; }
+  };
+  const siteHeading = (target) => {
+    if (!isOrigin(target)) return target.replace(/^www\./, '');
+    try {
+      const url = new URL(target);
+      return url.protocol === 'https:' ? url.host.replace(/^www\./, '') : `${url.protocol}//${url.host}`;
+    } catch { return target; }
   };
 
   const showSection = () => {
@@ -541,10 +556,12 @@
   };
   window.addEventListener('hashchange', showSection);
 
-  const permissionSelect = (host, kind, decision) => {
-    const select = el('select', {}, [['', 'Ask'], ['allow', 'Allow'], ['deny', 'Block']].map(([value, label]) => el('option', { value, textContent: label })));
+  const permissionSelect = (origin, kind, decision) => {
+    // Legacy host-only entries can stay blocked or reset to Ask, never be granted Allow.
+    const options = isOrigin(origin) ? [['', 'Ask'], ['allow', 'Allow'], ['deny', 'Block']] : [['', 'Ask'], ['deny', 'Block']];
+    const select = el('select', {}, options.map(([value, label]) => el('option', { value, textContent: label })));
     select.value = decision || '';
-    select.onchange = () => call('setPermission', { host, kind, decision: select.value }).then(render);
+    select.onchange = () => call('setPermission', { origin, kind, decision: select.value }).then(render);
     return el('span', { className: 'select' }, [select]);
   };
 
@@ -685,10 +702,14 @@
 
     $('#permission-list').replaceChildren(permissions.length ? el('table', {}, [
       el('thead', {}, [el('tr', {}, [el('th', { textContent: 'Site' }), ...KINDS.map(([, label]) => el('th', { textContent: label }))])]),
-      el('tbody', {}, permissions.map((entry) => el('tr', {}, [
-        el('td', { className: 'host' }, [el('a', { href: `#site/${entry.host}`, textContent: entry.host })]),
-        ...KINDS.map(([kind]) => el('td', {}, [permissionSelect(entry.host, kind, entry[kind])])),
-      ]))),
+      el('tbody', {}, permissions.map((entry) => {
+        const origin = entry.origin || entry.host;
+        const label = entry.label || origin;
+        return el('tr', {}, [
+          el('td', { className: 'host' }, [el('a', { href: `#site/${encodeURIComponent(origin)}`, textContent: label })]),
+          ...KINDS.map(([kind]) => el('td', {}, [permissionSelect(origin, kind, entry[kind])])),
+        ]);
+      })),
     ]) : el('div', { className: 'empty', textContent: 'No site has asked yet.' }));
 
     // Only "Always allow" is remembered; removing it asks again next time.
@@ -706,13 +727,16 @@
     $('#app-link-list').replaceChildren(...(appLinks.length ? appLinks.map((entry) => appLinkRow(entry, true))
       : [el('div', { className: 'empty', textContent: 'No site opens other apps without asking.' })]));
 
+    const target = siteTarget();
     const host = siteHost();
-    if (host) {
-      const entry = permissions.find((e) => e.host === host) || {};
-      $('#site-host').textContent = host.replace(/^www\./, '');
+    if (target) {
+      const legacy = !isOrigin(target) ? permissions.find((e) => (e.origin || e.host) === target) : null;
+      const permissionOrigin = legacy ? target : (isOrigin(target) ? target : `https://${host}`);
+      const entry = legacy || permissions.find((e) => (e.origin || e.host) === permissionOrigin) || {};
+      $('#site-host').textContent = siteHeading(target);
       $('#site-permissions').replaceChildren(...KINDS.map(([kind, label]) => el('div', { className: 'row' }, [
         el('div', { className: 'title', textContent: label }),
-        permissionSelect(host, kind, entry[kind]),
+        permissionSelect(permissionOrigin, kind, entry[kind]),
       ])));
       const links = appLinks.filter((e) => e.host === host);
       $('#site-app-links-section').hidden = links.length === 0;

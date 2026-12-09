@@ -586,7 +586,10 @@ final class SampleBridge: NSObject, WKScriptMessageHandlerWithReply {
             "spaceDisabledHosts": [] as [[String: String]],
             "allowedPages": ["tlauncher.org"],
         ] as [String: Any],
-        "permissions": [["host": "meet.google.com", "camera": "allow", "microphone": "allow"], ["host": "www.example.com", "location": "deny"]],
+        "permissions": [
+            ["origin": "https://meet.google.com", "label": "meet.google.com", "host": "meet.google.com", "camera": "allow", "microphone": "allow"],
+            ["origin": "https://www.example.com", "label": "www.example.com", "host": "www.example.com", "location": "deny"],
+        ],
         // Settings' render reads every key: one missing stops it before the rest of the page.
         "appLinks": [[String: String]](),
         "max": [

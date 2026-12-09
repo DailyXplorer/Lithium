@@ -27,6 +27,23 @@ final class HistoryStore {
         }
     }
 
+    /// Stable keyset cursor: paginating by `(visitedAt, id)` preserves equal-timestamp visits
+    /// across page boundaries and keeps working even if the anchor visit is deleted.
+    struct PageCursor: Equatable, Sendable {
+        let visitedAt: Double
+        let id: Int64
+
+        init(visitedAt: Double, id: Int64) {
+            self.visitedAt = visitedAt
+            self.id = id
+        }
+
+        init(_ visit: Visit) {
+            self.visitedAt = visit.date.timeIntervalSince1970
+            self.id = visit.id
+        }
+    }
+
     private var db: OpaquePointer?
     private var lastRecorded: (url: URL, date: Date)?
     /// Titles waiting to be written, by address: a page that retitles itself (an unread count,
@@ -111,14 +128,14 @@ final class HistoryStore {
         }
     }
 
-    /// `before`: the id of the last visit already shown, to go on with older ones.
-    func visits(matching query: String, before: Int64? = nil, limit: Int = 500) -> [Visit] {
+    /// `before`: the `(visited_at, id)` cursor of the last visit already shown, to go on with older ones.
+    func visits(matching query: String, before: PageCursor? = nil, limit: Int = 500) -> [Visit] {
         writeTitles()
         return Self.visits(in: db, matching: query, before: before, limit: limit)
     }
 
     /// Off the main thread (a query few visits match reads them all); nil when a newer query replaced this one.
-    func visitsInBackground(matching query: String, before: Int64? = nil, limit: Int = 500) async -> [Visit]? {
+    func visitsInBackground(matching query: String, before: PageCursor? = nil, limit: Int = 500) async -> [Visit]? {
         writeTitles()
         return await search.visits(matching: query, before: before, limit: limit)()
     }
@@ -138,20 +155,23 @@ final class HistoryStore {
         }, nil, nil, nil)
     }
 
-    nonisolated fileprivate static func visits(in db: OpaquePointer?, matching query: String, before: Int64?, limit: Int) -> [Visit] {
+    nonisolated fileprivate static func visits(in db: OpaquePointer?, matching query: String, before: PageCursor?, limit: Int) -> [Visit] {
         let (text, column) = searchTerms(query.trimmingCharacters(in: .whitespaces))
         let pattern = "%\(text)%"
         var statement: OpaquePointer?
         let sql = """
             SELECT id, url, title, visited_at FROM visits WHERE (\(column("url")) LIKE ?1 ESCAPE '\\' OR \(column("title")) LIKE ?1 ESCAPE '\\')
-            \(before == nil ? "" : "AND visited_at < (SELECT visited_at FROM visits WHERE id = ?3)")
-            ORDER BY visited_at DESC LIMIT ?2
+            \(before == nil ? "" : "AND (visited_at < ?3 OR (visited_at = ?3 AND id < ?4))")
+            ORDER BY visited_at DESC, id DESC LIMIT ?2
             """
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, pattern, -1, Self.transient)
         sqlite3_bind_int(statement, 2, Int32(limit))
-        if let before { sqlite3_bind_int64(statement, 3, before) }
+        if let before {
+            sqlite3_bind_double(statement, 3, before.visitedAt)
+            sqlite3_bind_int64(statement, 4, before.id)
+        }
 
         var visits: [Visit] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -356,7 +376,7 @@ private final class HistorySearch: @unchecked Sendable {
         ask(.topSites) { HistoryStore.topSites(in: $0, matching: query, limit: limit) }
     }
 
-    func visits(matching query: String, before: Int64?, limit: Int) -> @Sendable () async -> [Visit]? {
+    func visits(matching query: String, before: HistoryStore.PageCursor?, limit: Int) -> @Sendable () async -> [Visit]? {
         ask(.visits) { HistoryStore.visits(in: $0, matching: query, before: before, limit: limit) }
     }
 

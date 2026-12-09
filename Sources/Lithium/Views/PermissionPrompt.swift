@@ -12,7 +12,7 @@ struct PermissionPrompt: View {
                 ForEach(request.kinds) { Icon($0.icon, size: 16) }
             }
             .foregroundStyle(Color.accentColor)
-            (Text(request.host).fontWeight(.semibold) + Text(Self.asks(request.kinds)))
+            (Text(request.displayOrigin).fontWeight(.semibold) + Text(Self.asks(request.kinds)))
                 .lineLimit(1)
             Text(request.privateSession != nil ? "Remembered until the private tabs close"
                  : request.space != nil ? "Remembered in this space until you quit" : "Remembered in Settings")

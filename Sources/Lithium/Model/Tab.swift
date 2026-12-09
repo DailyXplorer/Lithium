@@ -111,6 +111,7 @@ final class Tab: NSObject, Identifiable {
     /// The site of the page shown, which its frames belong to. `webView.url` moves to the next
     /// address as soon as it starts loading, while the frames still are the old page's.
     @ObservationIgnored private var shownHost: String?
+    @ObservationIgnored private var shownOrigin: String?
     /// `load` names the address before WebKit starts on it: the page shown stays until the next commits.
     @ObservationIgnored private var isStartingLoad = false
 
@@ -1368,8 +1369,8 @@ extension Tab: WKNavigationDelegate {
     }
 
     private func askToDownload() async -> Bool {
-        guard let browser, let host = shownHost, !host.isEmpty else { return false }
-        return await browser.permissions.request([.downloads], host: host, tabID: id, privateSession: privateSession, space: siteSpace)
+        guard let browser, let origin = shownOrigin else { return false }
+        return await browser.permissions.request([.downloads], origin: origin, tabID: id, privateSession: privateSession, space: siteSpace)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -1473,6 +1474,7 @@ extension Tab: WKNavigationDelegate {
             faviconData = nil
         }
         shownHost = webView.url?.host()
+        shownOrigin = webView.url.flatMap(SitePermissions.origin(for:))
         let list = webView.backForwardList
         let live = Set(list.backList + list.forwardList + [list.currentItem].compactMap { $0 })
         pdfHistory = pdfHistory.filter { live.contains($0.key) }
@@ -1717,8 +1719,8 @@ extension Tab: WKUIDelegate {
     }
 
     private func askPermission(_ kinds: [PermissionKind], origin: WKSecurityOrigin) async -> Bool {
-        guard let browser, !origin.host.isEmpty else { return false }
-        return await browser.permissions.request(kinds, host: origin.host, tabID: id, privateSession: privateSession, space: siteSpace)
+        guard let browser, let origin = SitePermissions.origin(protocol: origin.protocol, host: origin.host, port: origin.port) else { return false }
+        return await browser.permissions.request(kinds, origin: origin, tabID: id, privateSession: privateSession, space: siteSpace)
     }
 
     func webViewDidClose(_ webView: WKWebView) {

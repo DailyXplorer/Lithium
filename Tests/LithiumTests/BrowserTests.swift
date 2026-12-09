@@ -516,8 +516,8 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
-        defer { browser.permissions.set(nil, for: .downloads, host: host) }
+        let origin = try #require(SitePermissions.origin(for: base))
+        defer { browser.permissions.set(nil, for: .downloads, origin: origin) }
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base)
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
@@ -525,11 +525,26 @@ struct BrowserTests {
         let asked = browser.permissions.pending.filter { $0.tabID == page.id }
         #expect(asked.count == 1)
         let request = try #require(asked.first)
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         #expect(Downloads.shared.items.count == before)
 
         browser.permissions.answer(request, allow: true)
         #expect(await waitUntil(30) { Downloads.shared.items.count == before + 2 })
+
+        // A second service on the same host but a different port must still ask before downloading.
+        let (otherListener, otherBase) = try await LocalHTTP.serve([
+            "/": ("Content-Type: text/html", #"<iframe src="/file"></iframe>"#),
+            "/file": ("Content-Type: application/octet-stream", "Lithium"),
+        ])
+        defer { otherListener.cancel() }
+        let otherOrigin = try #require(SitePermissions.origin(for: otherBase))
+        #expect(otherOrigin != origin)
+        let otherPage = browser.newTab(url: otherBase)
+        defer { browser.close(otherPage) }
+        #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == otherPage.id } })
+        let otherRequest = try #require(browser.permissions.pending.first { $0.tabID == otherPage.id })
+        #expect(otherRequest.kinds == [.downloads] && otherRequest.origin == otherOrigin)
+        browser.permissions.dismiss(otherRequest)
 
         browser.newTab(url: base.appending(path: "file"))
         #expect(await waitUntil(30) { Downloads.shared.items.count == before + 3 })
@@ -638,13 +653,13 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base)
         defer { browser.close(page) }
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
         let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         #expect(Downloads.shared.items.count == before)
 
         browser.permissions.dismiss(request)
@@ -664,19 +679,19 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         for path in ["sends", "clicks"] {
             let page = browser.newTab(url: base.appending(path: path))
             defer { browser.close(page) }
             #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } }, "\(path)")
             let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-            #expect(request.kinds == [.downloads] && request.host == host)
+            #expect(request.kinds == [.downloads] && request.origin == origin)
             browser.permissions.dismiss(request)
         }
         try await Task.sleep(for: .seconds(1))
         #expect(Downloads.shared.items.count == before)
-        #expect(browser.permissions.decisions[host]?[.downloads] == nil, "nothing is remembered")
+        #expect(browser.permissions.decisions[origin]?[.downloads] == nil, "nothing is remembered")
     }
 
     /// A page reloading itself into a file (`history.go(0)` comes as a Reload, as the user's would)
@@ -688,13 +703,13 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base.appending(path: "reloads"))
         defer { browser.close(page) }
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
         let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         browser.permissions.dismiss(request)
         try await Task.sleep(for: .seconds(1))
         #expect(Downloads.shared.items.count == before)
@@ -716,10 +731,10 @@ struct BrowserTests {
         let session = try #require(tab.privateSession)
         // Asked by the page shown: its commit would cancel a prompt asked before.
         #expect(await waitUntil(10) { tab.loadedWebView?.isLoading == false })
-        let host = "private-\(UUID().uuidString.lowercased()).example"
+        let origin = "https://private-\(UUID().uuidString.lowercased()).example"
         let permissions = browser.permissions
         func ask(_ privateSession: ObjectIdentifier?, tabID: Tab.ID) -> Task<Bool, Never> {
-            Task { await permissions.request([.camera], host: host, tabID: tabID, privateSession: privateSession) }
+            Task { await permissions.request([.camera], origin: origin, tabID: tabID, privateSession: privateSession) }
         }
         func prompt(for tabID: Tab.ID) async -> PermissionRequest? {
             _ = await waitUntil(10) { permissions.pending.contains { $0.tabID == tabID } }
@@ -729,9 +744,9 @@ struct BrowserTests {
         let first = ask(session, tabID: tab.id)
         permissions.answer(try #require(await prompt(for: tab.id)), allow: true)
         #expect(await first.value)
-        #expect(permissions.decisions[host] == nil)
+        #expect(permissions.decisions[origin] == nil)
         let saved = UserDefaults.standard.dictionary(forKey: "sitePermissions") ?? [:]
-        #expect(saved[host] == nil, "nothing written to disk")
+        #expect(saved[origin] == nil, "nothing written to disk")
         #expect(await ask(session, tabID: tab.id).value, "remembered in the session")
 
         let normalTab = UUID()
@@ -768,12 +783,13 @@ struct BrowserTests {
         #expect(!PageStyle.keepsSiteFont(host))
         #expect(!PageStyle.siteFontDomains.contains(host), "nothing written to disk")
 
-        let request = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id, privateSession: session) }
+        let origin = "https://\(host)"
+        let request = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id, privateSession: session) }
         #expect(await waitUntil(10) { browser.permissions.pending.contains { $0.tabID == tab.id } })
         browser.permissions.answer(try #require(browser.permissions.pending.first { $0.tabID == tab.id }), allow: true)
         #expect(await request.value)
-        #expect(browser.permissions.decisions(for: host, privateSession: session) == [.camera: .allow])
-        #expect(browser.permissions.decisions(for: host, privateSession: nil).isEmpty)
+        #expect(browser.permissions.decisions(for: origin, privateSession: session) == [.camera: .allow])
+        #expect(browser.permissions.decisions(for: origin, privateSession: nil).isEmpty)
 
         browser.close(tab)
         #expect(privacy.isEnabled(for: url, privateSession: session), "forgotten with its last tab")

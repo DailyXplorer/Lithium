@@ -13,6 +13,7 @@ PermissionPromptTests
 PinDropTargetTests
 SidebarPaletteTests
 SidebarRevealTests
+SitePermissionsTests
 StoredStateTests
 TabHoverCardTests
 UpdaterTests

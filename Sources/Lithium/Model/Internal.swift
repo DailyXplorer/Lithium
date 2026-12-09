@@ -319,6 +319,9 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             let before = more?["before"] as? Int64 ?? (more?["before"] as? NSNumber)?.int64Value
             return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: before), nil)
         case "deleteVisit":
+            guard !browser.history.isClearing else {
+                return (["deleted": false, "error": "History is currently being cleared."], nil)
+            }
             guard let id = value as? Int64 ?? (value as? NSNumber)?.int64Value else {
                 return (["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
             }

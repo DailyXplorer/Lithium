@@ -195,4 +195,72 @@ struct HistoryPageTests {
         #expect(afterPartialClear["statusError"] as? Bool == false)
         #expect((afterPartialClear["statusText"] as? String)?.contains("compacted") == true)
     }
+
+    /// While a full history clear is running, per-row delete buttons are disabled and cannot
+    /// trigger `deleteVisit` until the clear finishes.
+    @Test(.timeLimit(.minutes(1))) func singleDeletesAreDisabledWhileClearing() async throws {
+        @MainActor
+        final class PendingClearBridge: NSObject, WKScriptMessageHandlerWithReply {
+            var deleteCalls = 0
+            var finishClear: CheckedContinuation<(Any?, String?), Never>?
+
+            func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+                let body = message.body as? [String: Any]
+                switch body?["action"] as? String {
+                case "history":
+                    return ([["id": 1, "url": "https://swift.org/", "title": "Swift", "time": Date().timeIntervalSince1970 * 1000]], nil)
+                case "deleteVisit":
+                    deleteCalls += 1
+                    return (["deleted": true], nil)
+                case "clearHistory":
+                    return await withCheckedContinuation { finishClear = $0 }
+                default:
+                    return (nil, nil)
+                }
+            }
+        }
+
+        let bridge = PendingClearBridge()
+        let configuration = WKWebViewConfiguration()
+        InternalSchemeHandler.shared.install(on: configuration)
+        configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: InternalBridge.name)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 700), configuration: configuration)
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.load(URLRequest(url: URL(string: "lithium://history")!))
+        try await loaded.wait()
+
+        var rendered = false
+        for _ in 0..<100 {
+            if (try? await webView.callAsyncJavaScript("return document.querySelectorAll('.visit').length", contentWorld: .page) as? Int) == 1 {
+                rendered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(rendered)
+
+        _ = try await webView.callAsyncJavaScript("window.confirm = () => true; document.querySelector('#clear').click()", contentWorld: .page)
+        for _ in 0..<100 where bridge.finishClear == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(bridge.finishClear != nil)
+
+        let duringClear = try #require(try await webView.callAsyncJavaScript("""
+            const remove = document.querySelector('.visit .remove');
+            remove.click();
+            return { clearDisabled: document.querySelector('#clear').disabled, removeDisabled: remove.disabled, rows: document.querySelectorAll('.visit').length };
+            """, contentWorld: .page) as? [String: Any])
+        #expect(duringClear["clearDisabled"] as? Bool == true)
+        #expect(duringClear["removeDisabled"] as? Bool == true)
+        #expect(duringClear["rows"] as? Int == 1)
+        #expect(bridge.deleteCalls == 0)
+
+        bridge.finishClear?.resume(returning: (["status": "failed", "error": "Couldn’t clear history."], nil))
+        bridge.finishClear = nil
+        _ = try await webView.callAsyncJavaScript("await call('ping')", contentWorld: .page)
+        let afterClear = try #require(try await webView.callAsyncJavaScript("""
+            return { clearDisabled: document.querySelector('#clear').disabled, removeDisabled: document.querySelector('.visit .remove').disabled };
+            """, contentWorld: .page) as? [String: Any])
+        #expect(afterClear["clearDisabled"] as? Bool == false)
+        #expect(afterClear["removeDisabled"] as? Bool == false)
+    }
 }

@@ -68,6 +68,7 @@
   let query = '';
   let complete = true;
   let loading = false;
+  let clearing = false;
   // Bumped by each new search, so a page asked for the one before is dropped.
   let generation = 0;
 
@@ -78,9 +79,17 @@
     status.hidden = !message;
   };
 
+  // Single-row deletes are disabled while a full clear runs so no row is removed optimistically
+  // or rejected mid-clear.
+  const setClearing = (active) => {
+    clearing = active;
+    $('#clear').disabled = active;
+    document.querySelectorAll('.visit .remove').forEach((button) => { button.disabled = active; });
+  };
+
   const row = (visit) => {
     const host = new URL(visit.url).hostname;
-    const remove = el('button', { className: 'remove', title: 'Remove from history' }, [
+    const remove = el('button', { className: 'remove', title: 'Remove from history', disabled: clearing }, [
       Object.assign(el('div', { className: 'icon' }), { style: '--src: url(lithium://pages/icon/x); width: 14px; height: 14px' }),
     ]);
     const link = el('a', { className: 'visit', href: visit.url, title: visit.url }, [
@@ -95,10 +104,11 @@
     // Removed in place only after SQLite confirms the delete: reloading would drop older pages.
     remove.onclick = (event) => {
       event.preventDefault();
+      if (clearing) return;
       remove.disabled = true;
       call('deleteVisit', visit.id).then((result) => {
         if (!result?.deleted) {
-          remove.disabled = false;
+          remove.disabled = clearing;
           showStatus(result?.error || 'Couldn’t remove that visit from history.', true);
           return;
         }
@@ -109,7 +119,7 @@
         if (day.childElementCount === 1) day.remove();
         if (!shown.length) render([]);
       }, () => {
-        remove.disabled = false;
+        remove.disabled = clearing;
         showStatus('Couldn’t remove that visit from history.', true);
       });
     };
@@ -168,11 +178,10 @@
   let timer = null;
   $('#query').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 120); };
   $('#clear').onclick = () => {
-    if (!confirm('Clear all browsing history? This can’t be undone.')) return;
-    const button = $('#clear');
-    button.disabled = true;
+    if (clearing || !confirm('Clear all browsing history? This can’t be undone.')) return;
+    setClearing(true);
     call('clearHistory').then((result) => {
-      button.disabled = false;
+      setClearing(false);
       if (result?.status === 'cleared') {
         showStatus('');
       } else if (result?.status === 'clearedWithoutVacuum') {
@@ -182,7 +191,7 @@
       }
       return load();
     }, () => {
-      button.disabled = false;
+      setClearing(false);
       showStatus('Couldn’t clear history.', true);
       return load();
     });

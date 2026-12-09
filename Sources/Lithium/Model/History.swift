@@ -222,6 +222,9 @@ final class HistoryStore {
 
     @discardableResult
     func delete(id: Int64) -> Bool {
+        // Never queue a single delete while a full clear holds the database lock: returning
+        // before SQLite runs the statement would falsely confirm deletion.
+        guard !isClearing else { return false }
         writeTitles()
         return run("DELETE FROM visits WHERE id = ?", id)
     }
@@ -299,7 +302,8 @@ final class HistoryStore {
     private func run(_ sql: String, values: [Any]) -> Bool {
         if heldWrites != nil {
             heldWrites?.append((sql, values))
-            return true
+            // Queued writes have not been confirmed by SQLite yet, so never report completion.
+            return false
         }
         guard db != nil else { return false }
         var statement: OpaquePointer?

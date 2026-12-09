@@ -244,4 +244,24 @@ struct HistoryStoreTests {
         #expect(!store.delete(id: second.id))
         #expect(await store.clear() == .failed)
     }
+
+    /// A single-visit delete while a full clear is in flight is refused rather than queued with a
+    /// false success before SQLite has confirmed it.
+    @Test func singleDeleteReturnsFalseWhileClearIsInFlight() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID()).sqlite")
+        let store = HistoryStore(fileURL: file)
+        store.record(URL(string: "https://old.example/")!, title: "Old")
+        let visit = try #require(store.visits(matching: "").first)
+
+        var blocker: OpaquePointer?
+        try #require(sqlite3_open(file.path, &blocker) == SQLITE_OK)
+        defer { sqlite3_close(blocker) }
+        try #require(sqlite3_exec(blocker, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+
+        let clearing = Task { await store.clear() }
+        while !store.isClearing { await Task.yield() }
+        #expect(!store.delete(id: visit.id))
+        sqlite3_exec(blocker, "COMMIT", nil, nil, nil)
+        #expect(await clearing.value == .cleared)
+    }
 }

@@ -230,6 +230,43 @@ struct UpdaterTests {
         #expect(!FileManager.default.fileExists(atPath: successDir.path))
     }
 
+    /// When `replaceItemAtURL` fails after relocating the original item and reports its new URL in
+    /// `NSFileOriginalItemLocationKey` (directly or under `NSUnderlyingError`), the swap script
+    /// restores the signed original bundle back to `target`.
+    @Test func recoversRelocatedOriginalBundleWhenReplaceReportsOriginalItemLocation() async throws {
+        defer { cleanUp() }
+        for nested in [false, true] {
+            let suffix = nested ? "nested" : "direct"
+            let relocated = try app(version: "1.0", in: "relocated-\(suffix)")
+            let targetDir = folder.appending(path: "restored-\(suffix)")
+            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            let target = targetDir.appending(path: "Lithium.app")
+
+            let script = """
+            \(StagedUpdate.replaceScript)
+            function run(argv) {
+              const fm = $.NSFileManager.defaultManager;
+              const target = $.NSURL.fileURLWithPath(argv[0]);
+              const moved = $.NSURL.fileURLWithPath(argv[1]);
+              const nested = argv[2] === '1';
+              const innerInfo = $.NSDictionary.dictionaryWithObjectForKey(moved, 'NSFileOriginalItemLocationKey');
+              let err = $.NSError.errorWithDomainCodeUserInfo($.NSCocoaErrorDomain, 512, innerInfo);
+              if (nested) {
+                const outerInfo = $.NSDictionary.dictionaryWithObjectForKey(err, 'NSUnderlyingError');
+                err = $.NSError.errorWithDomainCodeUserInfo($.NSCocoaErrorDomain, 512, outerInfo);
+              }
+              if (!recoverOriginal(fm, target, err)) { $.exit(1); }
+            }
+            """
+            let process = try run("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, target.path, relocated.path, nested ? "1" : "0"])
+            try await finished(process)
+            #expect(process.terminationStatus == 0, "\(suffix)")
+            #expect(!FileManager.default.fileExists(atPath: relocated.path), "\(suffix)")
+            #expect(version(of: target) == "1.0", "\(suffix)")
+            #expect(UpdateChannel.isLaunchable(target), "\(suffix)")
+        }
+    }
+
     @Test func aReleaseBuildFindsDownloadsAndInstallsItsUpdateAtQuit() async throws {
         defer { cleanUp() }
         let installed = try app(version: "1.0", in: "installed")

@@ -126,6 +126,44 @@ struct StagedUpdate: Sendable, Equatable {
     let app: URL
     let version: AppVersion
 
+    /// JXA replacement body: calls `NSFileManager.replaceItemAtURL` using `$()` ObjC out-params,
+    /// and on error checks Apple's documented `NSFileOriginalItemLocationKey` (including wrapped
+    /// `NSUnderlyingError`) to move a relocated original bundle back into `target` if needed.
+    static let replaceScript = """
+    ObjC.import('Foundation');
+    ObjC.import('stdlib');
+    function originalItemLocation(error) {
+      let current = error;
+      for (let depth = 0; depth < 5 && current && !current.isNil(); depth++) {
+        const info = current.userInfo;
+        if (!info || info.isNil()) break;
+        const moved = info.objectForKey('NSFileOriginalItemLocationKey');
+        if (moved && !moved.isNil()) return moved;
+        current = info.objectForKey('NSUnderlyingError');
+      }
+      return null;
+    }
+    function recoverOriginal(fm, target, error) {
+      if (fm.fileExistsAtPath(target.path)) return false;
+      const moved = originalItemLocation(error);
+      if (!moved || !fm.fileExistsAtPath(moved.path)) return false;
+      const restoreErr = $();
+      return fm.moveItemAtURLToURLError(moved, target, restoreErr);
+    }
+    function replaceBundle(fm, target, staged) {
+      const resulting = $();
+      const err = $();
+      // Option 1 is NSFileManagerItemReplacementUsingNewMetadataOnly so the new bundle keeps
+      // its own timestamps and permissions.
+      const ok = fm.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError(target, staged, $(), 1, resulting, err);
+      if (!ok) {
+        recoverOriginal(fm, target, err);
+        return false;
+      }
+      return true;
+    }
+    """
+
     /// Waits for the process to be gone (a bundle swapped under a running app has it read the
     /// next version's resources), and for a minute at most: a dialog can keep the app open.
     /// Replaces the bundle via `NSFileManager.replaceItemAtURL`, which performs an atomic swap
@@ -141,17 +179,12 @@ struct StagedUpdate: Sendable, Equatable {
     done
     folder=$(dirname "$staged")
     /usr/bin/osascript -l JavaScript - "$target" "$staged" <<'JXA' || exit 1
-    ObjC.import('Foundation');
-    ObjC.import('stdlib');
+    \(replaceScript)
     function run(argv) {
       const fm = $.NSFileManager.defaultManager;
       const target = $.NSURL.fileURLWithPath(argv[0]);
       const staged = $.NSURL.fileURLWithPath(argv[1]);
-      const err = Ref();
-      // Option 1 is NSFileManagerItemReplacementUsingNewMetadataOnly so the new bundle keeps
-      // its own timestamps and permissions.
-      const ok = fm.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError(target, staged, $(), 1, null, err);
-      if (!ok) { $.exit(1); }
+      if (!replaceBundle(fm, target, staged)) { $.exit(1); }
     }
     JXA
     rm -rf "$folder"

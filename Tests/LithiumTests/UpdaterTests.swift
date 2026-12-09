@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Testing
 @testable import Lithium
 
@@ -133,6 +134,100 @@ struct UpdaterTests {
         try await finished(swap)
         #expect(swap.terminationStatus != 0)
         #expect(version(of: installed) == "1.0")
+    }
+
+    /// Replacing the app is an atomic exchange: `target` is never missing during the swap, keeps
+    /// its valid code signature afterwards, and a failed attempt with stale leftovers in the
+    /// staging folder never corrupts or removes the installed bundle.
+    @Test func replacingTheAppIsAtomicAndSurvivesStaleStagingLeftovers() async throws {
+        defer { cleanUp() }
+        let installed = try app(version: "1.0", in: "installed")
+        let stagedDir = folder.appending(path: "staged-broken")
+        let missingStaged = stagedDir.appending(path: "Lithium.app")
+        // Simulate a leftover `previous.app` directory from a prior interrupted attempt.
+        try FileManager.default.createDirectory(at: stagedDir.appending(path: "previous.app"), withIntermediateDirectories: true)
+        let gone = try run("/usr/bin/true", [])
+        try await finished(gone)
+
+        let failedSwap = try StagedUpdate(app: missingStaged, version: try #require(AppVersion("2.0")))
+            .install(over: installed, after: gone.processIdentifier, opener: nil)
+        try await finished(failedSwap)
+        #expect(failedSwap.terminationStatus != 0)
+        #expect(version(of: installed) == "1.0")
+        #expect(UpdateChannel.isLaunchable(installed))
+
+        // Poll `target` continuously on a background thread during a real swap: it must never vanish.
+        let next = StagedUpdate(app: try app(version: "2.0", in: "staged-atomic"), version: try #require(AppVersion("2.0")))
+        let targetPath = installed.path
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        let vanished = OSAllocatedUnfairLock(initialState: false)
+        let watcher = Task.detached(priority: .high) {
+            while !stop.withLock({ $0 }) {
+                if access(targetPath, F_OK) != 0 {
+                    vanished.withLock { $0 = true }
+                    break
+                }
+            }
+        }
+        let swap = try next.install(over: installed, after: gone.processIdentifier, opener: nil)
+        try await finished(swap)
+        stop.withLock { $0 = true }
+        await watcher.value
+
+        #expect(swap.terminationStatus == 0)
+        #expect(!vanished.withLock { $0 }, "target bundle must never disappear during replacement")
+        #expect(version(of: installed) == "2.0")
+        #expect(UpdateChannel.isLaunchable(installed))
+    }
+
+    /// End-to-end signed update through `UpdateChannel.stage` and `StagedUpdate.install`: verifies
+    /// relaunch runs the replaced signed executable, and a replacement failure (read-only parent
+    /// folder at quit time) skips relaunch and leaves the installed signed bundle intact.
+    @Test func signedUpdateRelaunchesOnSuccessAndKeepsInstalledAppIntactOnFailure() async throws {
+        defer { cleanUp() }
+        let installed = try app(version: "1.0", in: "installed")
+        let archive = try archive(of: app(version: "2.0"))
+        let update = try #require(try await channel(feed: feed(version: "2.0", archive: archive)).latest())
+
+        let opened = folder.appending(path: "relaunched.txt")
+        let opener = folder.appending(path: "opener.sh")
+        try Data("#!/bin/sh\n\"$1/Contents/MacOS/Lithium\" && printf %s \"$1\" > '\(opened.path)'\n".utf8).write(to: opener)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
+
+        let gone = try run("/usr/bin/true", [])
+        try await finished(gone)
+
+        // Failure path: parent becomes read-only after staging; swap fails, opener never runs, v1.0 stays launchable.
+        let stagedForFailure = try await channel().stage(update, for: installed)
+        let stagingDir = stagedForFailure.app.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        let parent = installed.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent.path)
+        let failedSwap: Process
+        do {
+            failedSwap = try stagedForFailure.install(over: installed, after: gone.processIdentifier, opener: opener.path)
+            try await finished(failedSwap)
+        } catch {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+            throw error
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+        #expect(failedSwap.terminationStatus != 0)
+        #expect(!FileManager.default.fileExists(atPath: opened.path), "failed replacement must not relaunch")
+        #expect(version(of: installed) == "1.0")
+        #expect(UpdateChannel.isLaunchable(installed))
+
+        // Success path: full staged signed archive replaces v1.0, cleans staging, and relaunches v2.0.
+        let stagedForSuccess = try await channel().stage(update, for: installed)
+        let successDir = stagedForSuccess.app.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: successDir) }
+        let swap = try stagedForSuccess.install(over: installed, after: gone.processIdentifier, opener: opener.path)
+        try await finished(swap)
+        #expect(swap.terminationStatus == 0)
+        #expect(version(of: installed) == "2.0")
+        #expect(UpdateChannel.isLaunchable(installed))
+        #expect(try String(contentsOf: opened, encoding: .utf8) == installed.path)
+        #expect(!FileManager.default.fileExists(atPath: successDir.path))
     }
 
     @Test func aReleaseBuildFindsDownloadsAndInstallsItsUpdateAtQuit() async throws {

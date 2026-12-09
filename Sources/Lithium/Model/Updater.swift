@@ -80,7 +80,7 @@ struct UpdateChannel: Sendable {
         defer { try? FileManager.default.removeItem(at: file) }
         guard let bytes = try? Data(contentsOf: file, options: .mappedIfSafe) else { throw .unreadable }
         guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: key), key.isValidSignature(update.signature, for: bytes) else { throw .forged }
-        // On the app's volume: the swap is then two renames, and neither can stop halfway.
+        // On the app's volume so `replaceItemAtURL` can use an atomic rename-swap on APFS/HFS+.
         guard let folder = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true) else { throw .unreadable }
         guard await Self.run("/usr/bin/ditto", ["-x", "-k", file.path, folder.path]),
               let staged = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension == "app" }),
@@ -128,7 +128,9 @@ struct StagedUpdate: Sendable, Equatable {
 
     /// Waits for the process to be gone (a bundle swapped under a running app has it read the
     /// next version's resources), and for a minute at most: a dialog can keep the app open.
-    /// The old bundle is put back if the new one can't take its place.
+    /// Replaces the bundle via `NSFileManager.replaceItemAtURL`, which performs an atomic swap
+    /// (`renamex_np` with `RENAME_SWAP`) on supporting same-volume filesystems like APFS/HFS+,
+    /// avoiding a window where `target` is absent on those volumes.
     private static let swap = """
     pid=$1 target=$2 staged=$3 opener=$4
     waited=0
@@ -138,11 +140,20 @@ struct StagedUpdate: Sendable, Equatable {
       sleep 0.2
     done
     folder=$(dirname "$staged")
-    mv "$target" "$folder/previous.app" || exit 1
-    if ! mv "$staged" "$target"; then
-      mv "$folder/previous.app" "$target"
-      exit 1
-    fi
+    /usr/bin/osascript -l JavaScript - "$target" "$staged" <<'JXA' || exit 1
+    ObjC.import('Foundation');
+    ObjC.import('stdlib');
+    function run(argv) {
+      const fm = $.NSFileManager.defaultManager;
+      const target = $.NSURL.fileURLWithPath(argv[0]);
+      const staged = $.NSURL.fileURLWithPath(argv[1]);
+      const err = Ref();
+      // Option 1 is NSFileManagerItemReplacementUsingNewMetadataOnly so the new bundle keeps
+      // its own timestamps and permissions.
+      const ok = fm.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError(target, staged, $(), 1, null, err);
+      if (!ok) { $.exit(1); }
+    }
+    JXA
     rm -rf "$folder"
     [ -n "$opener" ] && "$opener" "$target"
     exit 0

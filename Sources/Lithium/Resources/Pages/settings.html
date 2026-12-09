@@ -556,9 +556,11 @@
   };
   window.addEventListener('hashchange', showSection);
 
-  const permissionSelect = (origin, kind, decision) => {
+  const permissionSelect = (origin, kind, decision, inheritedDeny = false) => {
     // Legacy host-only entries can stay blocked or reset to Ask, never be granted Allow.
-    const options = isOrigin(origin) ? [['', 'Ask'], ['allow', 'Allow'], ['deny', 'Block']] : [['', 'Ask'], ['deny', 'Block']];
+    // An origin inheriting a legacy host-only block labels the empty option accordingly instead of "Ask".
+    const unsetLabel = inheritedDeny ? 'Blocked (host)' : 'Ask';
+    const options = isOrigin(origin) ? [['', unsetLabel], ['allow', 'Allow'], ['deny', 'Block']] : [['', 'Ask'], ['deny', 'Block']];
     const select = el('select', {}, options.map(([value, label]) => el('option', { value, textContent: label })));
     select.value = decision || '';
     select.onchange = () => call('setPermission', { origin, kind, decision: select.value }).then(render);
@@ -700,14 +702,18 @@
       return el('div', { className: 'row' }, [el('div', { className: 'title', textContent: host }), button]);
     }) : [el('div', { className: 'empty', textContent: 'No sites. Use Always allow on a blocked page.' })]));
 
+    const legacyByHost = Object.fromEntries(
+      permissions.filter((e) => !isOrigin(e.origin || e.host)).map((e) => [e.origin || e.host, e]),
+    );
     $('#permission-list').replaceChildren(permissions.length ? el('table', {}, [
       el('thead', {}, [el('tr', {}, [el('th', { textContent: 'Site' }), ...KINDS.map(([, label]) => el('th', { textContent: label }))])]),
       el('tbody', {}, permissions.map((entry) => {
         const origin = entry.origin || entry.host;
         const label = entry.label || origin;
+        const legacyHost = isOrigin(origin) ? legacyByHost[entry.host] : null;
         return el('tr', {}, [
           el('td', { className: 'host' }, [el('a', { href: `#site/${encodeURIComponent(origin)}`, textContent: label })]),
-          ...KINDS.map(([kind]) => el('td', {}, [permissionSelect(origin, kind, entry[kind])])),
+          ...KINDS.map(([kind]) => el('td', {}, [permissionSelect(origin, kind, entry[kind], !entry[kind] && legacyHost?.[kind] === 'deny')])),
         ]);
       })),
     ]) : el('div', { className: 'empty', textContent: 'No site has asked yet.' }));
@@ -733,11 +739,22 @@
       const legacy = !isOrigin(target) ? permissions.find((e) => (e.origin || e.host) === target) : null;
       const permissionOrigin = legacy ? target : (isOrigin(target) ? target : `https://${host}`);
       const entry = legacy || permissions.find((e) => (e.origin || e.host) === permissionOrigin) || {};
+      const inheritedHost = isOrigin(permissionOrigin) ? legacyByHost[host] : null;
       $('#site-host').textContent = siteHeading(target);
-      $('#site-permissions').replaceChildren(...KINDS.map(([kind, label]) => el('div', { className: 'row' }, [
-        el('div', { className: 'title', textContent: label }),
-        permissionSelect(permissionOrigin, kind, entry[kind]),
-      ])));
+      $('#site-permissions').replaceChildren(...KINDS.map(([kind, label]) => {
+        const inheritedDeny = !entry[kind] && inheritedHost?.[kind] === 'deny';
+        const title = el('div', { className: 'title', textContent: label });
+        const left = inheritedDeny
+          ? el('div', {}, [
+            title,
+            el('div', { className: 'hint' }, [
+              `Blocked for all origins on ${host}. `,
+              el('a', { href: `#site/${encodeURIComponent(host)}`, textContent: 'Manage host block' }),
+            ]),
+          ])
+          : title;
+        return el('div', { className: 'row' }, [left, permissionSelect(permissionOrigin, kind, entry[kind], inheritedDeny)]);
+      }));
       const links = appLinks.filter((e) => e.host === host);
       $('#site-app-links-section').hidden = links.length === 0;
       $('#site-app-links').replaceChildren(...links.map((entry) => appLinkRow(entry, false)));

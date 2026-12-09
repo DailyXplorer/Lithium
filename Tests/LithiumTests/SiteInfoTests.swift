@@ -384,6 +384,44 @@ extension BrowserTests {
         #expect(await decisionB.value == .deny)
     }
 
+    /// An origin's site settings page surfaces an inherited legacy host-only block instead of
+    /// showing "Ask", and links to the host entry where that block can be lifted.
+    @Test func originSettingsShowsInheritedLegacyHostBlockAndWhereToLiftIt() async throws {
+        let host = "legacy-block-\(UUID().uuidString.prefix(8).lowercased()).example"
+        let origin = "https://\(host)"
+        let browser = Browser()
+        browser.permissions.set(.deny, for: .location, origin: host)
+        defer {
+            browser.permissions.set(nil, for: .location, origin: host)
+            browser.permissions.set(nil, for: .location, origin: origin)
+        }
+
+        browser.openSettings(section: SiteInfoPanel.settingsSection(for: URL(string: origin), fallbackHost: host))
+        let tab = try #require(browser.commandWindow.selectedTab)
+        defer { browser.close(tab) }
+
+        var locationRow: [String: Any]?
+        let deadline = Date().addingTimeInterval(15)
+        while locationRow == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            locationRow = try? await tab.webView.callAsyncJavaScript("""
+                const row = [...document.querySelectorAll('#site-permissions .row')].find((r) => r.querySelector('.title')?.textContent === 'Location');
+                if (!row) return null;
+                const select = row.querySelector('select');
+                const link = row.querySelector('.hint a');
+                return {
+                    selectedLabel: select?.selectedOptions[0]?.textContent ?? '',
+                    hint: row.querySelector('.hint')?.textContent ?? '',
+                    linkHref: link?.getAttribute('href') ?? '',
+                };
+                """, contentWorld: .page) as? [String: Any]
+        }
+        let row = try #require(locationRow)
+        #expect(row["selectedLabel"] as? String == "Blocked (host)")
+        #expect((row["hint"] as? String)?.contains(host) == true)
+        #expect(row["linkHref"] as? String == "#site/\(host)")
+    }
+
     /// The rule count and the list sources wait behind Details; the update action stays up front.
     @Test func settingsKeepsRuleCountBehindDetails() async throws {
         let browser = Browser()

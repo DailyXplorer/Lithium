@@ -21,6 +21,8 @@
   .visit .remove { opacity: 0; border: 0; background: none; cursor: pointer; color: var(--muted); padding: 2px; border-radius: 6px; }
   .visit:hover .remove { opacity: 1; }
   .visit .remove:hover { color: var(--danger); }
+  .status { margin-top: 12px; }
+  .status.error { color: var(--danger); }
 </style>
 </head>
 <body>
@@ -36,6 +38,7 @@
       <div class="icon" style="--src: url(lithium://pages/icon/magnifying-glass)"></div>
       <input type="search" id="query" placeholder="Search history" autofocus>
     </div>
+    <div class="hint status" id="status" role="status" hidden></div>
     <div id="list"></div>
     <div id="end"></div>
   </div>
@@ -68,6 +71,13 @@
   // Bumped by each new search, so a page asked for the one before is dropped.
   let generation = 0;
 
+  const showStatus = (message, isError = false) => {
+    const status = $('#status');
+    status.textContent = message || '';
+    status.classList.toggle('error', Boolean(message && isError));
+    status.hidden = !message;
+  };
+
   const row = (visit) => {
     const host = new URL(visit.url).hostname;
     const remove = el('button', { className: 'remove', title: 'Remove from history' }, [
@@ -82,15 +92,25 @@
       el('time', { textContent: new Date(visit.time).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' }) }),
       remove,
     ]);
-    // Removed in place: reloading would drop the older pages scrolled to.
+    // Removed in place only after SQLite confirms the delete: reloading would drop older pages.
     remove.onclick = (event) => {
       event.preventDefault();
-      call('deleteVisit', visit.id).then(() => {
+      remove.disabled = true;
+      call('deleteVisit', visit.id).then((result) => {
+        if (!result?.deleted) {
+          remove.disabled = false;
+          showStatus(result?.error || 'Couldn’t remove that visit from history.', true);
+          return;
+        }
+        showStatus('');
         shown = shown.filter((other) => other !== visit);
         const day = link.parentElement;
         link.remove();
         if (day.childElementCount === 1) day.remove();
         if (!shown.length) render([]);
+      }, () => {
+        remove.disabled = false;
+        showStatus('Couldn’t remove that visit from history.', true);
       });
     };
     return link;
@@ -148,7 +168,24 @@
   let timer = null;
   $('#query').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 120); };
   $('#clear').onclick = () => {
-    if (confirm('Clear all browsing history? This can’t be undone.')) call('clearHistory').then(load);
+    if (!confirm('Clear all browsing history? This can’t be undone.')) return;
+    const button = $('#clear');
+    button.disabled = true;
+    call('clearHistory').then((result) => {
+      button.disabled = false;
+      if (result?.status === 'cleared') {
+        showStatus('');
+      } else if (result?.status === 'clearedWithoutVacuum') {
+        showStatus(result.warning || 'History was cleared, but the database file couldn’t be compacted.', false);
+      } else {
+        showStatus(result?.error || 'Couldn’t clear history.', true);
+      }
+      return load();
+    }, () => {
+      button.disabled = false;
+      showStatus('Couldn’t clear history.', true);
+      return load();
+    });
   };
   // Back on the page, new visits show, unless older pages were scrolled to: that would lose the place.
   // Lithium calls it too when Show All History finds the page already in front.

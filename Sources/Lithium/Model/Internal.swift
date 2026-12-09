@@ -302,16 +302,28 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             // Their own state, apart from the settings': it reads the vault.
             return await browser.passwords.answerSettings(action, value, window: message.webView?.window)
         case "clearHistory":
-            await browser.clearHistory()
-            return (await visits(browser, matching: ""), nil)
+            let status = await browser.clearHistory()
+            var reply: [String: Any] = ["status": status.bridgeValue]
+            switch status {
+            case .cleared:
+                break
+            case .clearedWithoutVacuum:
+                reply["warning"] = "History was cleared, but the database file couldn’t be compacted."
+            case .failed:
+                reply["error"] = "Couldn’t clear history."
+            }
+            return (reply, nil)
         case "history":
             // A search, or the next page of one: `{ query, before }`, the id of the last visit shown.
             let more = value as? [String: Any]
             let before = more?["before"] as? Int64 ?? (more?["before"] as? NSNumber)?.int64Value
             return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: before), nil)
         case "deleteVisit":
-            if let id = value as? Int64 ?? (value as? NSNumber)?.int64Value { browser.history.delete(id: id) }
-            return (nil, nil)
+            guard let id = value as? Int64 ?? (value as? NSNumber)?.int64Value else {
+                return (["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
+            }
+            let deleted = browser.history.delete(id: id)
+            return (deleted ? ["deleted": true] : ["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
         default:
             return (nil, "Unknown action")
         }

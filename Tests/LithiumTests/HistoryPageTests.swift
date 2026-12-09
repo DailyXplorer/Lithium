@@ -96,4 +96,103 @@ struct HistoryPageTests {
         #expect(browser.commandWindow.selectedTab === tab)
         #expect(await listed() == true)
     }
+
+    /// A failed single-visit delete keeps the row in place and reports the error; a failed clear
+    /// reports failure while a compaction-only failure shows the cleared list with a warning.
+    @Test(.timeLimit(.minutes(1))) func deleteAndClearErrorsShowTheRightState() async throws {
+        @MainActor
+        final class FailingBridge: NSObject, WKScriptMessageHandlerWithReply {
+            var visits: [[String: Any]] = [
+                ["id": 2, "url": "https://swift.org/", "title": "Swift", "time": Date().timeIntervalSince1970 * 1000],
+                ["id": 1, "url": "https://webkit.org/", "title": "WebKit", "time": Date().timeIntervalSince1970 * 1000 - 60_000],
+            ]
+            var clearReply: [String: Any] = ["status": "failed", "error": "Couldn’t clear history."]
+
+            func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+                let body = message.body as? [String: Any]
+                switch body?["action"] as? String {
+                case "history":
+                    return (visits, nil)
+                case "deleteVisit":
+                    return (["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
+                case "clearHistory":
+                    if clearReply["status"] as? String == "clearedWithoutVacuum" { visits = [] }
+                    return (clearReply, nil)
+                default:
+                    return (nil, nil)
+                }
+            }
+        }
+
+        let bridge = FailingBridge()
+        let configuration = WKWebViewConfiguration()
+        InternalSchemeHandler.shared.install(on: configuration)
+        configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: InternalBridge.name)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 700), configuration: configuration)
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.load(URLRequest(url: URL(string: "lithium://history")!))
+        try await loaded.wait()
+
+        // Wait for the initial 2 rows to render.
+        var rendered = false
+        for _ in 0..<100 {
+            if (try? await webView.callAsyncJavaScript("return document.querySelectorAll('.visit').length", contentWorld: .page) as? Int) == 2 {
+                rendered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(rendered)
+
+        // Single delete failure: row stays in the list and error status shows.
+        _ = try await webView.callAsyncJavaScript("document.querySelector('.visit .remove').click(); await call('ping')", contentWorld: .page)
+        let afterDelete = try #require(try await webView.callAsyncJavaScript("""
+            const status = document.querySelector('#status');
+            return {
+                rows: document.querySelectorAll('.visit').length,
+                statusText: status ? status.textContent : '',
+                statusHidden: status ? status.hidden : true,
+                statusError: status ? status.classList.contains('error') : false,
+            };
+            """, contentWorld: .page) as? [String: Any])
+        #expect(afterDelete["rows"] as? Int == 2)
+        #expect(afterDelete["statusHidden"] as? Bool == false)
+        #expect(afterDelete["statusError"] as? Bool == true)
+        #expect((afterDelete["statusText"] as? String)?.isEmpty == false)
+
+        // Full clear failure: rows stay and error shows.
+        _ = try await webView.callAsyncJavaScript("window.confirm = () => true; document.querySelector('#clear').click(); await call('ping')", contentWorld: .page)
+        let afterFailedClear = try #require(try await webView.callAsyncJavaScript("""
+            const status = document.querySelector('#status');
+            return {
+                rows: document.querySelectorAll('.visit').length,
+                statusText: status ? status.textContent : '',
+                statusHidden: status ? status.hidden : true,
+                statusError: status ? status.classList.contains('error') : false,
+            };
+            """, contentWorld: .page) as? [String: Any])
+        #expect(afterFailedClear["rows"] as? Int == 2)
+        #expect(afterFailedClear["statusHidden"] as? Bool == false)
+        #expect(afterFailedClear["statusError"] as? Bool == true)
+
+        // Clear succeeded but VACUUM failed: list is empty and non-error warning shows.
+        bridge.clearReply = ["status": "clearedWithoutVacuum", "warning": "History was cleared, but the database file couldn’t be compacted."]
+        _ = try await webView.callAsyncJavaScript("document.querySelector('#clear').click(); await call('ping')", contentWorld: .page)
+        let afterPartialClear = try #require(try await webView.callAsyncJavaScript("""
+            const status = document.querySelector('#status');
+            return {
+                rows: document.querySelectorAll('.visit').length,
+                empty: document.querySelector('.empty')?.textContent ?? '',
+                statusText: status ? status.textContent : '',
+                statusHidden: status ? status.hidden : true,
+                statusError: status ? status.classList.contains('error') : false,
+            };
+            """, contentWorld: .page) as? [String: Any])
+        #expect(afterPartialClear["rows"] as? Int == 0)
+        #expect(afterPartialClear["empty"] as? String == "No history yet.")
+        #expect(afterPartialClear["statusHidden"] as? Bool == false)
+        #expect(afterPartialClear["statusError"] as? Bool == false)
+        #expect((afterPartialClear["statusText"] as? String)?.contains("compacted") == true)
+    }
 }

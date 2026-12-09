@@ -203,4 +203,45 @@ struct HistoryStoreTests {
         #expect(await store.topSitesInBackground(matching: "éclair", limit: 5)?.map(\.url.absoluteString) == ["https://bakery.example/"])
         #expect(store.visits(matching: "eclair").isEmpty, "accents still count, as in the open tabs' search")
     }
+
+    /// Delete and clear report SQLite failures instead of succeeding silently, and clear
+    /// distinguishes a failed row deletion from a compaction-only (`VACUUM`) failure.
+    @Test func deleteAndClearReportFailuresAndDistinguishVacuumFailure() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID()).sqlite")
+        let store = HistoryStore(fileURL: file)
+        store.record(URL(string: "https://swift.org/")!, title: "Swift")
+        let visit = try #require(store.visits(matching: "").first)
+
+        // Block deletions in SQLite directly so both single delete and full clear fail at DELETE.
+        var helper: OpaquePointer?
+        try #require(sqlite3_open(file.path, &helper) == SQLITE_OK)
+        defer { sqlite3_close(helper) }
+        try #require(sqlite3_exec(helper, "CREATE TRIGGER block_delete BEFORE DELETE ON visits BEGIN SELECT RAISE(ABORT, 'blocked'); END;", nil, nil, nil) == SQLITE_OK)
+
+        #expect(!store.delete(id: visit.id))
+        #expect(store.visits(matching: "").map(\.id) == [visit.id])
+        #expect(await store.clear() == .failed)
+        #expect(store.visits(matching: "").map(\.id) == [visit.id])
+
+        // Lift the delete block but fail compaction: rows are gone and clear reports partial completion.
+        try #require(sqlite3_exec(helper, "DROP TRIGGER block_delete;", nil, nil, nil) == SQLITE_OK)
+        store.vacuumDatabase = { _ in SQLITE_FULL }
+        #expect(await store.clear() == .clearedWithoutVacuum)
+        #expect(store.visits(matching: "").isEmpty)
+
+        // With compaction working again, both single delete and clear succeed cleanly.
+        store.vacuumDatabase = { sqlite3_exec($0, "VACUUM;", nil, nil, nil) }
+        store.record(URL(string: "https://webkit.org/")!, title: "WebKit")
+        let second = try #require(store.visits(matching: "").first)
+        #expect(store.delete(id: second.id))
+        #expect(store.visits(matching: "").isEmpty)
+        store.record(URL(string: "https://example.com/")!, title: "Example")
+        #expect(await store.clear() == .cleared)
+        #expect(store.visits(matching: "").isEmpty)
+
+        // Closed store reports failure on both operations.
+        store.close()
+        #expect(!store.delete(id: second.id))
+        #expect(await store.clear() == .failed)
+    }
 }

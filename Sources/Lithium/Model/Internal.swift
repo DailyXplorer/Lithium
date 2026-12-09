@@ -314,10 +314,14 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             }
             return (reply, nil)
         case "history":
-            // A search, or the next page of one: `{ query, before }`, the id of the last visit shown.
+            // A search, or the next page of one: `{ query, before: { id, visitedAt } }`.
             let more = value as? [String: Any]
-            let before = more?["before"] as? Int64 ?? (more?["before"] as? NSNumber)?.int64Value
-            return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: before), nil)
+            let cursor = (more?["before"] as? [String: Any]).flatMap { entry -> HistoryStore.PageCursor? in
+                guard let id = entry["id"] as? Int64 ?? (entry["id"] as? NSNumber)?.int64Value,
+                      let visitedAt = entry["visitedAt"] as? Double ?? (entry["visitedAt"] as? NSNumber)?.doubleValue else { return nil }
+                return HistoryStore.PageCursor(visitedAt: visitedAt, id: id)
+            }
+            return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: cursor), nil)
         case "deleteVisit":
             guard !browser.history.isClearing else {
                 return (["deleted": false, "error": "History is currently being cleared."], nil)
@@ -407,9 +411,11 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     /// Read off the main thread; nil for a query the page already replaced with a newer one.
-    private func visits(_ browser: Browser, matching query: String, before: Int64? = nil) async -> [[String: Any]]? {
+    private func visits(_ browser: Browser, matching query: String, before: HistoryStore.PageCursor? = nil) async -> [[String: Any]]? {
         await browser.history.visitsInBackground(matching: query, before: before, limit: Self.historyPageLength)?.map {
-            ["id": $0.id, "url": $0.url.absoluteString, "title": $0.title, "time": $0.date.timeIntervalSince1970 * 1000]
+            // Send `visitedAt` as raw epoch seconds alongside millisecond `time` so keyset cursors
+            // round-trip bit-for-bit without `* 1000 / 1000` floating-point drift.
+            ["id": $0.id, "url": $0.url.absoluteString, "title": $0.title, "time": $0.date.timeIntervalSince1970 * 1000, "visitedAt": $0.date.timeIntervalSince1970]
         }
     }
 

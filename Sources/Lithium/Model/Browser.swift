@@ -1340,18 +1340,20 @@ final class Browser {
 
     /// Also the closed tabs ⇧⌘T would bring back, with their back and forward lists, and the open
     /// tabs' lists, which the session saves at quit. Quick Links' too: moved in, they become tabs.
-    func clearHistory() async {
+    @discardableResult
+    func clearHistory() async -> HistoryStore.ClearResult {
         // Before the clears below, which can take seconds: a quit meanwhile saves the session as is.
         closedTabs.removeAll()
         pages.filter { !$0.isEphemeral }.forEach { $0.forgetHistory() }
         // The file keeps the lists the last quit wrote until the session is written again, which
         // a crash or force quit may never get to. Even after a save without them: it may have failed.
         saveSession(now: true)
-        await history.clear()
+        let result = await history.clear()
         await clearIcons()
         // Again for a tab closed, or put to sleep and woken, meanwhile. The quit save above already leaves lists out.
         closedTabs.removeAll()
         pages.filter { !$0.isEphemeral }.forEach { $0.forgetHistory() }
+        return result
     }
 
     /// A private tab's host doesn't count: keeping its icon would keep an earlier visit.

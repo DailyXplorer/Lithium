@@ -573,4 +573,47 @@ struct ExtensionsTests {
         await extensions.updateIfDue()
         #expect(asked == 1, "checked less than a day ago")
     }
+
+    /// Optional permissions and match patterns granted at runtime persist across relaunches,
+    /// and revoking them later clears the persisted grant so they do not come back on the next launch.
+    @Test func runtimeGrantedPermissionsPersistAndRevokeAcrossRelaunches() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = #"{"manifest_version": 3, "name": "Opt", "version": "1.0", "optional_permissions": ["cookies"], "optional_host_permissions": ["https://example.com/*"]}"#
+        let pattern = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+
+        let first = Extensions(folder: folder, configuration: .nonPersistent())
+        try await first.install(archive: try archive(manifest: manifest), id: id)
+        let firstContext = try #require(first.contexts[id])
+        firstContext.setPermissionStatus(.grantedExplicitly, for: .cookies)
+        firstContext.setPermissionStatus(.grantedExplicitly, for: pattern)
+        for _ in 0..<50 where first.installed.first?.grantedPermissions != ["cookies"] || first.installed.first?.grantedMatchPatterns != ["https://example.com/*"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(first.installed.first?.grantedPermissions == ["cookies"])
+        #expect(first.installed.first?.grantedMatchPatterns == ["https://example.com/*"])
+
+        let relaunched = Extensions(folder: folder, configuration: .nonPersistent())
+        relaunched.start()
+        await relaunched.waitUntilLoaded()
+        let secondContext = try #require(relaunched.contexts[id])
+        #expect(secondContext.hasPermission(.cookies))
+        #expect(secondContext.hasAccess(to: URL(string: "https://example.com/page")!))
+
+        // Revoking after relaunch must persist too, instead of re-granting on the next startup.
+        secondContext.setPermissionStatus(.unknown, for: .cookies)
+        secondContext.setPermissionStatus(.unknown, for: pattern)
+        for _ in 0..<50 where relaunched.installed.first?.grantedPermissions != nil || relaunched.installed.first?.grantedMatchPatterns != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(relaunched.installed.first?.grantedPermissions == nil)
+        #expect(relaunched.installed.first?.grantedMatchPatterns == nil)
+
+        let afterRevoke = Extensions(folder: folder, configuration: .nonPersistent())
+        afterRevoke.start()
+        await afterRevoke.waitUntilLoaded()
+        let thirdContext = try #require(afterRevoke.contexts[id])
+        #expect(!thirdContext.hasPermission(.cookies))
+        #expect(!thirdContext.hasAccess(to: URL(string: "https://example.com/page")!))
+    }
 }

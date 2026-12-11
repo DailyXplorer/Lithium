@@ -23,6 +23,8 @@ final class Extensions: NSObject {
     }
     /// Loaded extensions by id; one that is turned off or failed to load has none.
     private(set) var contexts: [String: WKWebExtensionContext] = [:]
+    /// Load failures by extension id, surfaced in Settings › Extensions instead of failing silently.
+    private(set) var loadErrors: [String: String] = [:]
     /// Bumped when an extension's button changes (icon, badge, title), so the list redraws it.
     private(set) var actionsRevision = 0
 
@@ -30,6 +32,7 @@ final class Extensions: NSObject {
     @ObservationIgnored weak var browser: Browser?
     @ObservationIgnored private(set) lazy var window = ExtensionWindow(extensions: self)
     @ObservationIgnored private(set) lazy var webstoreBridge = WebstoreBridge(extensions: self)
+    @ObservationIgnored private lazy var popupDelegate = ExtensionPopupDelegate(extensions: self)
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// The last install or removal of each extension, which the next one waits for: both swap
@@ -181,7 +184,9 @@ final class Extensions: NSObject {
             // Turned off, removed or loaded by another call while it was opening.
             guard installed.first(where: { $0.id == entry.id })?.isEnabled == true, contexts[entry.id] == nil else { return }
             try activate(webExtension, id: entry.id)
+            loadErrors[entry.id] = nil
         } catch {
+            loadErrors[entry.id] = error.localizedDescription
             NSLog("Lithium: couldn’t load extension %@: %@", entry.id, error.localizedDescription)
         }
     }
@@ -214,6 +219,14 @@ final class Extensions: NSObject {
         unload(id)
         try controller.load(context)
         contexts[id] = context
+        loadErrors[id] = nil
+    }
+
+    /// The first load or WebKit manifest/runtime error for `id`, shown in Settings › Extensions.
+    func errorMessage(for id: String) -> String? {
+        if let error = loadErrors[id], !error.isEmpty { return error }
+        guard let context = contexts[id] else { return nil }
+        return context.errors.first?.localizedDescription ?? context.webExtension.errors.first?.localizedDescription
     }
 
     /// The package must ask for no more than the access the user `approved`.
@@ -398,6 +411,7 @@ final class Extensions: NSObject {
 
     private func unload(_ id: String) {
         if let context = contexts.removeValue(forKey: id) { try? controller.unload(context) }
+        loadErrors[id] = nil
         nativeHosts.removeValue(forKey: id)?.forEach { $0.stop() }
         idlePorts.removeValue(forKey: id)?.forEach { $0.disconnect() }
         watchScreenLock()
@@ -405,14 +419,26 @@ final class Extensions: NSObject {
 
     // MARK: Pages
 
-    /// Extension pages (options, a tab an extension opens) load in their extension's own configuration.
+    /// Extension pages (options, a tab an extension opens) load in their extension's own configuration,
+    /// with `extension-compat.js` injected so pages using Chrome-only APIs don't crash on load.
     func configuration(for url: URL?) -> WKWebViewConfiguration? {
-        guard url?.scheme == Self.scheme, let id = url?.host() else { return nil }
-        return contexts[id]?.webViewConfiguration
+        guard url?.scheme == Self.scheme, let id = url?.host(),
+              let configuration = contexts[id]?.webViewConfiguration else { return nil }
+        configuration.userContentController.addUserScript(ExtensionCompatibility.userScript)
+        return configuration
+    }
+
+    /// Options page URL for `id`: WebKit's `optionsPageURL`, or the manifest's `options_ui.page` /
+    /// `options_page` resolved against the extension's base URL when WebKit left it nil.
+    func optionsURL(for id: String) -> URL? {
+        guard let context = contexts[id] else { return nil }
+        if let url = context.optionsPageURL { return url }
+        guard let relative = ExtensionCompatibility.optionsPagePath(in: files(id)) else { return nil }
+        return URL(string: relative, relativeTo: context.baseURL)?.absoluteURL
     }
 
     func openOptions(id: String) {
-        guard let url = contexts[id]?.optionsPageURL else { return }
+        guard let url = optionsURL(for: id) else { return }
         browser?.newTab(url: url, configuration: configuration(for: url))
     }
 
@@ -505,6 +531,13 @@ extension Extensions: WKWebExtensionControllerDelegate {
         for context: WKWebExtensionContext
     ) async throws {
         guard let popover = action.popupPopover else { return }
+        if let popupWebView = action.popupWebView {
+            // Wire a UI delegate so `window.open` / `<a target="_blank">` inside extension popups
+            // (such as "Settings" or sign-in links) open in a browser tab instead of doing nothing.
+            popupWebView.uiDelegate = popupDelegate
+            popupDelegate.register(popupWebView, action: action)
+            DeveloperTools.apply(browser?.developerTools ?? false, to: popupWebView)
+        }
         if let anchor = Self.anchor(popupAnchor, in: browser?.commandWindow.nsWindow) {
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         } else if let content = Self.firstOnScreen([NSApp.keyWindow?.contentView, NSApp.mainWindow?.contentView, browser?.commandWindow.nsWindow?.contentView]) {
@@ -738,5 +771,37 @@ final class ExtensionWindow: NSObject, WKWebExtensionWindow {
     func focus(for context: WKWebExtensionContext) async throws {
         NSApp.activate()
         nsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Handles `window.open` / `<a target="_blank">` and `window.close()` inside extension action popups.
+/// Without a `WKUIDelegate`, links opening options or external pages from a popup do nothing.
+@MainActor
+final class ExtensionPopupDelegate: NSObject, WKUIDelegate {
+    private unowned let extensions: Extensions
+    private let actions = NSMapTable<WKWebView, WKWebExtension.Action>.weakToWeakObjects()
+
+    init(extensions: Extensions) {
+        self.extensions = extensions
+    }
+
+    func register(_ webView: WKWebView, action: WKWebExtension.Action) {
+        actions.setObject(action, forKey: webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for action: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let browser = extensions.browser, let url = action.request.url, Extensions.mayOpen(url) else { return nil }
+        browser.newTab(url: url, configuration: extensions.configuration(for: url))
+        actions.object(forKey: webView)?.closePopup()
+        return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        actions.object(forKey: webView)?.closePopup()
     }
 }

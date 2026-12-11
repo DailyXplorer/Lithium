@@ -16,15 +16,22 @@ struct ExtensionsButton: View {
                     extensions.popupAnchor = view
                 })
                 .popover(isPresented: $isPresented, arrowEdge: .top) {
-                    ExtensionsList(tab: tab) { id in
-                        isPresented = false
-                        // The extension's own popover opens once this one has closed, under the
-                        // button clicked: each window has one.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            extensions.popupAnchor = anchor.view
-                            extensions.performAction(id: id, in: tab)
+                    ExtensionsList(
+                        tab: tab,
+                        choose: { id in
+                            isPresented = false
+                            // The extension's own popover opens once this one has closed, under the
+                            // button clicked: each window has one.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                extensions.popupAnchor = anchor.view
+                                extensions.performAction(id: id, in: tab)
+                            }
+                        },
+                        openOptions: { id in
+                            isPresented = false
+                            extensions.openOptions(id: id)
                         }
-                    }
+                    )
                 }
         }
     }
@@ -33,6 +40,7 @@ struct ExtensionsButton: View {
 private struct ExtensionsList: View {
     let tab: Tab?
     let choose: (String) -> Void
+    let openOptions: (String) -> Void
     @Environment(Browser.self) private var browser
 
     var body: some View {
@@ -48,7 +56,14 @@ private struct ExtensionsList: View {
             VStack(spacing: 2) {
                 ForEach(extensions.installed.filter(\.isEnabled)) { entry in
                     if let action = extensions.contexts[entry.id]?.action(for: tab) {
-                        ExtensionRow(name: action.label.isEmpty ? entry.name : action.label, action: action) { choose(entry.id) }
+                        let hasOptions = extensions.optionsURL(for: entry.id) != nil
+                        ExtensionRow(
+                            name: action.label.isEmpty ? entry.name : action.label,
+                            action: action,
+                            hasOptions: hasOptions,
+                            choose: { choose(entry.id) },
+                            openOptions: { openOptions(entry.id) }
+                        )
                     }
                 }
             }
@@ -68,40 +83,64 @@ private struct ExtensionsList: View {
 private struct ExtensionRow: View {
     let name: String
     let action: WKWebExtension.Action
+    let hasOptions: Bool
     let choose: () -> Void
+    let openOptions: () -> Void
     @State private var isHovered = false
+    @State private var isOptionsHovered = false
 
     var body: some View {
-        Button(action: choose) {
-            HStack(spacing: 10) {
-                Group {
-                    if let icon = action.icon(for: CGSize(width: 18, height: 18)) {
-                        Image(nsImage: icon).resizable().interpolation(.high)
-                    } else {
-                        Icon(.puzzle, size: 18)
+        HStack(spacing: 4) {
+            Button(action: choose) {
+                HStack(spacing: 10) {
+                    Group {
+                        if let icon = action.icon(for: CGSize(width: 18, height: 18)) {
+                            Image(nsImage: icon).resizable().interpolation(.high)
+                        } else {
+                            Icon(.puzzle, size: 18)
+                        }
+                    }
+                    .frame(width: 18, height: 18)
+                    Text(name).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !action.badgeText.isEmpty {
+                        Text(action.badgeText)
+                            .font(Theme.font(10, .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minHeight: 16)
+                            .background(Capsule().fill(Color.accentColor))
                     }
                 }
-                .frame(width: 18, height: 18)
-                Text(name).lineLimit(1)
-                Spacer(minLength: 4)
-                if !action.badgeText.isEmpty {
-                    Text(action.badgeText)
-                        .font(Theme.font(10, .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minHeight: 16)
-                        .background(Capsule().fill(Color.accentColor))
-                }
+                .padding(8)
+                .contentShape(Rectangle())
             }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(isHovered && action.isEnabled ? Color.primary.opacity(0.06) : .clear))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(!action.isEnabled)
+            .opacity(action.isEnabled ? 1 : 0.4)
+            .help(name)
+
+            if hasOptions {
+                Button(action: openOptions) {
+                    Icon(.settings, size: 14)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(isOptionsHovered ? Color.primary.opacity(0.08) : .clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(isHovered || isOptionsHovered ? 0.85 : 0.45)
+                .onHover { isOptionsHovered = $0 }
+                .padding(.trailing, 4)
+                .help("Options")
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(!action.isEnabled)
-        .opacity(action.isEnabled ? 1 : 0.4)
+        .background(RoundedRectangle(cornerRadius: 8).fill(isHovered && action.isEnabled ? Color.primary.opacity(0.06) : .clear))
         .onHover { isHovered = $0 }
-        .help(name)
+        .contextMenu {
+            if hasOptions {
+                Button("Options", action: openOptions)
+            }
+        }
     }
 }
 

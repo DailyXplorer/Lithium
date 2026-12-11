@@ -553,12 +553,12 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 "energySaving": browser.energy.mode.rawValue,
             ] as [String: Any],
             "extensions": browser.extensions.installed.map { entry in
-                let context = browser.extensions.contexts[entry.id]
                 return [
                     "id": entry.id, "name": entry.name, "version": entry.version, "enabled": entry.isEnabled,
-                    "hasOptions": context?.optionsPageURL != nil,
+                    "hasOptions": browser.extensions.optionsURL(for: entry.id) != nil,
                     "icon": icon(of: entry, in: browser.extensions),
                     "refusedVersion": entry.refusedVersion ?? "",
+                    "error": browser.extensions.errorMessage(for: entry.id) ?? "",
                 ] as [String: Any]
             },
             "about": [

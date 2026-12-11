@@ -1045,6 +1045,49 @@ struct NowPlayingBrowserTests {
         #expect(player.tab === first, "it keeps the player for when the video goes back")
         #expect(player.shownTab(besides: second) === first, "another tab's video is other media")
     }
+
+    /// A late IPC message from an outgoing document (queued before `didCommit`) must not resurrect
+    /// the mini player on the new page, while a fresh frame ID from the new document still claims.
+    @Test func dropsStaleMessageFromPreviousDocumentAfterDiscard() {
+        let browser = Browser()
+        let tab = browser.newTab()
+        let player = browser.nowPlaying
+        let oldFrame = NowPlaying.Frame(id: "old-doc-frame")
+        let newFrame = NowPlaying.Frame(id: "new-doc-frame")
+        let playing = NowPlaying.Media(message: ["paused": false, "duration": 60], at: Date())
+
+        player.receive(playing, from: tab, frame: oldFrame)
+        #expect(player.tab === tab)
+        player.discard(tab, pageGone: true, retireFrames: true)
+        #expect(player.tab == nil)
+
+        player.receive(playing, from: tab, frame: oldFrame)
+        #expect(player.tab == nil, "stale message from the outgoing document is dropped")
+
+        player.receive(playing, from: tab, frame: newFrame)
+        #expect(player.tab === tab, "the new document's own frame claims normally")
+    }
+
+    /// When a subframe holds the player paused and WebKit hears the tab again, both the subframe
+    /// and the main frame are asked to resync so playback state doesn't stay stuck paused.
+    @Test func syncsSubframeWhenWebKitHearsTabAgain() {
+        let browser = Browser()
+        let tab = browser.newTab()
+        let player = browser.nowPlaying
+        var heard = true
+        player.isHeard = { _ in heard }
+        var commands: [(String, Bool)] = []
+        player.tell = { _, command, frame in commands.append((command, frame != nil)) }
+
+        let sub = NowPlaying.Frame(id: "embed", info: nil, isSubframe: true)
+        player.receive(NowPlaying.Media(message: ["paused": false, "duration": 60], at: Date()), from: tab, frame: sub)
+        player.receive(NowPlaying.Media(message: ["paused": true, "duration": 60], at: Date()), from: tab, frame: sub)
+        #expect(player.tab === tab && player.media?.isPaused == true)
+
+        commands.removeAll()
+        player.hearingChanged(tab)
+        #expect(commands.contains { $0.0 == "heard" }, "hearingChanged asks a paused subframe tab to resync")
+    }
 }
 
 /// `now-playing.js` in a real page playing `red.mp4` (a red video with a silent sound track),
@@ -2050,6 +2093,99 @@ struct NowPlayingPageTests {
         try await chat.play("song")
         #expect(await waitUntil { player.tab === chatTab })
         #expect(await waitUntil { try await isMusicPlaying() == false })
+    }
+
+    /// Leaving a YouTube watch page via SPA navigation pauses and hides the `<video>` while keeping
+    /// it connected in the DOM. Notified of the navigation, the script drops the hidden paused video,
+    /// while a video still playing (such as an active miniplayer) stays.
+    @Test func dropsHiddenPausedVideoAfterSameDocumentNavigation() async throws {
+        let page = try await PlayingPage("<video id=\"v\" src=\"red.mp4\" loop playsinline style=\"width:320px;height:180px\"></video>")
+        defer { page.close() }
+        try await page.play("document.querySelector('#v')")
+        #expect(await waitUntil { page.last?.isPaused == false })
+
+        // Still playing during SPA navigation (like YouTube's miniplayer): kept.
+        await NowPlaying.run("navigated", in: page.webView)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(page.last?.isPaused == false)
+
+        // Paused and hidden in DOM after leaving the watch route: dropped.
+        try await page.run("""
+            const v = document.querySelector('#v');
+            v.pause();
+            v.style.display = 'none';
+            """)
+        #expect(await waitUntil { page.last?.isPaused == true })
+        await NowPlaying.run("navigated", in: page.webView)
+        #expect(await waitUntil { page.last == nil }, "hidden paused video is dropped after SPA navigation")
+    }
+
+    /// A site that pauses its video and sets `mediaSession.playbackState = 'none'` (closing an
+    /// in-page player on YouTube or Spotify) clears the sidebar player.
+    @Test func dropsPausedMediaWhenMediaSessionEnds() async throws {
+        let page = try await PlayingPage("<video id=\"v\" src=\"red.mp4\" loop playsinline></video>")
+        defer { page.close() }
+        try await page.play("document.querySelector('#v')")
+        #expect(await waitUntil { page.last?.isPaused == false })
+
+        try await page.run("""
+            document.querySelector('#v').pause();
+            navigator.mediaSession.playbackState = 'none';
+            """)
+        #expect(await waitUntil { page.last == nil }, "ending the media session clears the paused player")
+    }
+
+    /// A video inside declarative Shadow DOM started by `autoplay` never calls `attachShadow` or
+    /// `play()`; when WebKit hears the tab, the script discovers it instead of missing playback.
+    @Test func recoversPlayingMediaInDeclarativeShadowDOMWhenHeard() async throws {
+        let page = try await PlayingPage("""
+            <div id="host"><template shadowrootmode="open"><video id="v" src="red.mp4" autoplay loop playsinline></video></template></div>
+            """)
+        defer { page.close() }
+        #expect(await waitUntil {
+            try await page.run("const v = document.querySelector('#host').shadowRoot.querySelector('#v'); return !v.paused && v.readyState >= 2") as? Bool == true
+        })
+        await NowPlaying.run("heard", in: page.webView)
+        #expect(await waitUntil { page.last?.isPaused == false && page.last?.duration != nil })
+    }
+
+    /// After an earlier media element paused, a page that starts playing via Web Audio reports
+    /// playing when WebKit hears it rather than staying stuck on the old paused element.
+    @Test func switchesToRunningWebAudioWhenActiveMediaElementIsPaused() async throws {
+        let page = try await PlayingPage("<script>\(Self.wav)</script>", muted: false)
+        defer { page.close() }
+        try await page.play("window.clip = Object.assign(new Audio(wav()), { loop: true })")
+        #expect(await waitUntil { page.last?.isPaused == false })
+        try await page.run("clip.pause()")
+        #expect(await waitUntil { page.last?.isPaused == true })
+
+        try await page.run("""
+            window.ctx = new AudioContext();
+            const src = ctx.createConstantSource();
+            src.offset.value = 0;
+            src.connect(ctx.destination);
+            src.start();
+            await ctx.resume();
+            """)
+        await NowPlaying.run("heard", in: page.webView)
+        #expect(await waitUntil { page.last?.isPaused == false }, "running AudioContext overrides old paused element when heard")
+    }
+
+    /// A throwing Media Session action handler falls back to the media element itself instead of
+    /// leaving the player stuck out of sync.
+    @Test func fallsBackToMediaElementWhenActionHandlerThrows() async throws {
+        let page = try await PlayingPage("""
+            <video id="v" src="red.mp4" loop playsinline></video>
+            <script>
+              navigator.mediaSession.setActionHandler('pause', () => { throw new Error('broken'); });
+            </script>
+            """)
+        defer { page.close() }
+        try await page.play("document.querySelector('#v')")
+        #expect(await waitUntil { page.last?.isPaused == false })
+
+        await NowPlaying.run("pause", in: page.webView)
+        #expect(await waitUntil { page.last?.isPaused == true }, "throwing pause handler falls back to active.pause()")
     }
 
     private func waitUntil(_ seconds: Double = 5, _ condition: () async throws -> Bool) async -> Bool {

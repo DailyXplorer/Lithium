@@ -8,7 +8,7 @@
   const channel = globalThis.webkit?.messageHandlers?.lithiumNowPlaying;
   if (!channel) return;
   const post = channel.postMessage.bind(channel);
-  const frame = Math.random().toString(36).slice(2);
+  let frame = Math.random().toString(36).slice(2);
   const send = (media) => post({ frame, media });
   // A page that wraps its timers (or breaks them) would delay or lose a report.
   const later = setTimeout.bind(globalThis);
@@ -25,6 +25,7 @@
   let reported = false;
   let restored = false;
   let timer = 0;
+  let navTimer = 0;
   // 'heard' or 'silent', as the app tells it, for a frame that never played a media element.
   let sound = null;
   let hadMedia = false;
@@ -132,6 +133,25 @@
   // nothing on screen. A sound never in it (Spotify) stays.
   const attached = new WeakSet();
   const isGone = (media) => attached.has(media) && !media.isConnected && media.paused;
+  // A video hidden in the DOM (YouTube SPA navigation leaving /watch) keeps `isConnected` true even
+  // though its player is gone; audio elements are legitimately unrendered, so only attached videos count.
+  const isHiddenVideo = (media) => {
+    if (!media || media.localName !== 'video' || !attached.has(media)) return false;
+    if (!media.isConnected || media.hidden) return true;
+    const rect = media.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return true;
+    const style = getComputedStyle(media);
+    return style.display === 'none' || style.visibility === 'hidden';
+  };
+  const dropIfInactive = () => {
+    navTimer = 0;
+    if (!active || !active.paused) return;
+    if (isGone(active) || isHiddenVideo(active) || active.readyState === 0) {
+      const before = active;
+      active = null;
+      follow(before, null);
+    }
+  };
   // Sees a media removed already paused, which fires no event.
   const removals = new MutationObserver(() => {
     if (isGone(active)) follow(active, null);
@@ -166,8 +186,13 @@
     // Rewound or given another file, it plays another sound (a second ping); a loop plays on the same.
     if (event.type === 'seeked' && !media.loop || event.type === 'emptied') ids.delete(media);
     if (isPlaying(media)) playing.add(media);
+    // Native playback (media keys, PiP, native controls) bypasses prototype.play(); end any stale hold.
+    if (event.type === 'playing' && held && isPlaying(media)) {
+      playAgain();
+      post({ frame, released: true });
+    }
     const before = active;
-    if (media === active && event.type === 'emptied' && !media.currentSrc) active = null;
+    if (media === active && event.type === 'emptied' && (!media.currentSrc || (media.paused && media.readyState === 0))) active = null;
     follow(before, media);
   };
   const watch = (media) => {
@@ -179,18 +204,35 @@
   };
 
   // Detached media are seen only through play(). A media event stops at its shadow root, which
-  // gets a listener of its own.
+  // gets a listener of its own. Capture `playing` too for elements that started before watch ran.
   const onPlay = (event) => {
     if (watched.has(event.target)) return;
     watch(event.target);
     onMedia(event);
   };
   addEventListener('play', onPlay, true);
+  addEventListener('playing', onPlay, true);
   const attachShadow = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function () {
     const root = attachShadow.apply(this, arguments);
     root.addEventListener('play', onPlay, true);
+    root.addEventListener('playing', onPlay, true);
     return root;
+  };
+  // Only called when WebKit hears audio while `active` is absent or paused (e.g. declarative Shadow DOM).
+  const findPlaying = (root = document) => {
+    for (const el of root.querySelectorAll('video, audio')) {
+      if (isPlaying(el) && isAudible(el)) return el;
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.shadowRoot) {
+        const found = findPlaying(node.shadowRoot);
+        if (found) return found;
+      }
+    }
+    return null;
   };
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
@@ -230,6 +272,14 @@
         ...property,
         set(value) {
           property.set.call(this, value);
+          // A site explicitly ending its session while media is paused (YouTube/Spotify closing its
+          // player) clears the stale paused card.
+          if (name === 'playbackState' && value === 'none' && active?.paused) {
+            const before = active;
+            active = null;
+            follow(before, null);
+            return;
+          }
           schedule();
         },
       });
@@ -239,13 +289,16 @@
   // Coming back from the back-forward cache puts it back paused, if no other tab holds the player.
   addEventListener('pagehide', () => {
     cancel(timer);
-    timer = 0;
+    cancel(navTimer);
+    timer = navTimer = 0;
     if (reported) send(null);
     reported = false;
     sound = null;
   });
   addEventListener('pageshow', (event) => {
     if (!event.persisted || !(active?.readyState >= HTMLMediaElement.HAVE_METADATA)) return;
+    // Rotate frame id so BFCache restores are distinguished from stale messages of the outgoing document.
+    frame = Math.random().toString(36).slice(2);
     restored = true;
     schedule();
   });
@@ -274,10 +327,31 @@
     for (const [context, resume] of refused) resume.call(context).catch(() => {});
     refused.clear();
   };
+  // Track live Web Audio contexts weakly so a running context can override an old paused media
+  // element when WebKit hears audio, without overriding speaker-state lag when no context runs.
+  const audioContexts = new Set();
+  const trackContext = (ctx) => {
+    if (!ctx || typeof ctx.state !== 'string') return;
+    for (const ref of audioContexts) {
+      const existing = ref.deref();
+      if (!existing || existing.state === 'closed') audioContexts.delete(ref);
+      else if (existing === ctx) return;
+    }
+    audioContexts.add(new WeakRef(ctx));
+  };
+  const hasRunningWebAudio = () => {
+    for (const ref of audioContexts) {
+      const ctx = ref.deref();
+      if (!ctx || ctx.state === 'closed') { audioContexts.delete(ref); continue; }
+      if (ctx.state === 'running') return true;
+    }
+    return false;
+  };
   for (const proto of new Set([globalThis.AudioContext?.prototype, globalThis.webkitAudioContext?.prototype])) {
     const resume = proto?.resume;
     if (resume) {
       proto.resume = function () {
+        trackContext(this);
         if (!held) return resume.apply(this, arguments);
         refused.set(this, resume);
         return Promise.resolve();
@@ -287,14 +361,17 @@
   // WebKit tells only the page what it hears, so an iframe's Web Audio is never reported: the app
   // is told of it once, to hold it too. Any sound it makes goes to its destination.
   const audio = globalThis.BaseAudioContext?.prototype;
-  const destination = globalThis !== globalThis.top && audio && Object.getOwnPropertyDescriptor(audio, 'destination');
+  const destination = audio && Object.getOwnPropertyDescriptor(audio, 'destination');
   if (destination?.get) {
     let told = false;
     Object.defineProperty(audio, 'destination', {
       ...destination,
       get() {
-        if (!told) post({ frame, audio: true });
-        told = true;
+        trackContext(this);
+        if (globalThis !== globalThis.top && !told) {
+          post({ frame, audio: true });
+          told = true;
+        }
         return destination.get.call(this);
       },
     });
@@ -303,8 +380,7 @@
   const call = (action) => {
     const handler = handlers[action];
     if (!handler) return false;
-    try { handler({ action }); } catch {}
-    return true;
+    try { handler({ action }); return true; } catch { return false; }
   };
 
   // The media's own events report the outcome: a page that pauses later would still say it plays
@@ -325,9 +401,36 @@
         // WebKit started or stopped hearing the page.
         case 'heard': case 'silent':
           if (sound || command === 'heard') sound = command;
-          if (command === 'heard') heard = ++sources;
+          if (command === 'heard') {
+            heard = ++sources;
+            if (!isPlaying(active)) {
+              const live = findPlaying();
+              if (live) {
+                if (live.isConnected) attached.add(live);
+                watch(live);
+                playing.add(live);
+                const before = active;
+                active = live;
+                follow(before, live);
+                return;
+              }
+              if (active && hasRunningWebAudio()) {
+                const before = active;
+                active = null;
+                hadMedia = false;
+                follow(before, null);
+                return;
+              }
+            }
+          }
           anchor();
           schedule();
+          break;
+        // Same-document (SPA) navigation: re-check after the site finishes hiding/pausing its player.
+        case 'navigated':
+          cancel(navTimer);
+          dropIfInactive();
+          if (active) navTimer = later(dropIfInactive, 250);
           break;
       }
     },

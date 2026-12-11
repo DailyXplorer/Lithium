@@ -1419,8 +1419,12 @@ extension Tab: WKNavigationDelegate {
         // replaceState rewrites the entry in place, as a search box or a map does on every change:
         // no new visit. One during a load is recorded by didFinish.
         if type != 2, !webView.isLoading, let url = webView.url, url != recordedURL { recordVisit(url, title: title) }
-        // A web app's new view, through pushState or Back and Forward, is a new page to search.
-        if type == 1 || type == 3 { searchAgainIfFinding() }
+        // A web app's new view, through pushState or Back and Forward, is a new page to search
+        // and may have hidden its previous video player (e.g. leaving a YouTube watch page).
+        if type == 1 || type == 3 {
+            searchAgainIfFinding()
+            browser?.nowPlaying.sameDocumentNavigation(in: self)
+        }
     }
 
     /// The find bar's count and match belong to the page it searched.
@@ -1464,7 +1468,7 @@ extension Tab: WKNavigationDelegate {
         browser?.permissions.cancel(tabID: id)
         browser?.appLinks.cancel(tabID: id)
         browser?.passwords.pageChanged(tabID: id, host: webView.url?.host())
-        browser?.nowPlaying.discard(self)
+        browser?.nowPlaying.discard(self, retireFrames: true)
         // Only once another site shows: a load that never does keeps the page's icon.
         if let old = shownHost, old != webView.url?.host() {
             forgetLiveIcon()

@@ -27,8 +27,20 @@
   const PRIVATE_USE = /[\uE000-\uF8FF]|[\u{F0000}-\u{10FFFD}]/u;
   const UNRENDERED = new Set(['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'br', 'wbr', 'svg', 'math']);
   // Inside an editor the rule alone decides: code keeps its font, icon fonts don't.
+  // Attribute walks avoid CSS selector parsing and style-dirty checks on every element.
   const EDITABLE = '[contenteditable]:not([contenteditable="false" i])';
-  const inEditor = (node) => Boolean((node.host ?? node).closest?.(EDITABLE));
+  const isEditableSelf = (element) => {
+    const value = element.getAttribute('contenteditable');
+    return value !== null && value.toLowerCase() !== 'false';
+  };
+  const inEditor = (node) => {
+    let el = node.host ?? (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    while (el) {
+      if (isEditableSelf(el)) return true;
+      el = el.parentElement;
+    }
+    return false;
+  };
 
   let bundled = false;
   const addBundled = (base64) => {
@@ -67,11 +79,19 @@
   // Replaced and form elements draw no glyph of their own and have no ::before or ::after.
   const NO_GLYPHS = new Set(['img', 'input', 'textarea', 'select', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'picture', 'source', 'track', 'hr']);
 
+  // Avoid allocating a trimmed substring on every leaf element during initial scan.
+  const hasShortText = (text) => {
+    let start = 0, end = text.length;
+    while (start < end && text.charCodeAt(start) <= 32) start++;
+    while (end > start && text.charCodeAt(end - 1) <= 32) end--;
+    return end - start <= 2;
+  };
+
   const keepsOwnFont = (element) => {
     if (isSpecialStack(getComputedStyle(element).fontFamily)) return true;
     if (element.firstElementChild || NO_GLYPHS.has(element.localName)) return false;
     const text = element.textContent;
-    if (text.trim().length > 2) return false;
+    if (!hasShortText(text)) return false;
     return PRIVATE_USE.test(text)
       || PRIVATE_USE.test(getComputedStyle(element, '::before').content)
       || PRIVATE_USE.test(getComputedStyle(element, '::after').content);
@@ -85,10 +105,16 @@
 
   // A shadow tree's rule can't see attributes outside it, so its top elements are probed.
   const probe = (root) => {
-    for (const element of root.nodeType === Node.ELEMENT_NODE ? [root] : root.children) {
-      if (element.matches(EDITABLE)) continue;
-      element.setAttribute(PROBE, '');
-      probed.push(element);
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (isEditableSelf(root)) return;
+      root.setAttribute(PROBE, '');
+      probed.push(root);
+      return;
+    }
+    for (let el = root.firstElementChild; el; el = el.nextElementSibling) {
+      if (isEditableSelf(el)) continue;
+      el.setAttribute(PROBE, '');
+      probed.push(el);
     }
   };
 
@@ -96,9 +122,8 @@
     if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
   };
 
-  const visit = (element, seen) => {
-    if (seen.has(element) || UNRENDERED.has(element.localName) || element.matches(EDITABLE)) return false;
-    seen.add(element);
+  const visit = (element) => {
+    if (UNRENDERED.has(element.localName) || isEditableSelf(element)) return false;
     const keep = keepsOwnFont(element);
     if (keep !== element.hasAttribute(KEEP)) element.toggleAttribute(KEEP, keep);
     if (keep) return false;
@@ -106,18 +131,26 @@
     if (shadow) {
       adopt(shadow);
       if (!shadowRoots.has(shadow)) { shadowRoots.add(shadow); observer.observe(shadow, OPTIONS); }
-      probe(shadow);
-      scan(shadow, seen);
+      if (!sheet.disabled) probe(shadow);
+      scan(shadow);
     }
     return true;
   };
 
-  const scan = (root, seen) => {
-    if (root.nodeType === Node.ELEMENT_NODE && !visit(root, seen)) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-      acceptNode: (element) => (visit(element, seen) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
-    });
-    while (walker.nextNode());
+  // Iterative child/sibling walk avoids TreeWalker's per-node DOM-to-JS callback overhead.
+  const scan = (root) => {
+    const stack = [];
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (!visit(root)) return;
+      if (root.firstElementChild) stack.push(root.firstElementChild);
+    } else if (root.firstElementChild) {
+      stack.push(root.firstElementChild);
+    }
+    while (stack.length) {
+      for (let el = stack.pop(); el; el = el.nextElementSibling) {
+        if (visit(el) && el.firstElementChild) stack.push(el.firstElementChild);
+      }
+    }
   };
 
   const pending = new Set();
@@ -220,13 +253,21 @@
       return !inEditor(root);
     });
     pending.clear();
-    const seen = new Set();
+    if (!roots.length) return;
+    // Scanning the whole document (initial load): disabling the shared sheet avoids mutating
+    // attributes on <html> and skips [PROBE] attribute matching across the entire DOM tree.
+    const wholeDoc = roots.length === 1 && roots[0] === document.documentElement;
+    if (wholeDoc) sheet.disabled = true;
     try {
-      roots.forEach(probe);
-      for (const root of roots) scan(root, seen);
+      if (!wholeDoc) roots.forEach(probe);
+      for (const root of roots) scan(root);
     } finally {
-      for (const element of probed) element.removeAttribute(PROBE);
-      probed.length = 0;
+      if (wholeDoc) {
+        sheet.disabled = false;
+      } else {
+        for (const element of probed) element.removeAttribute(PROBE);
+        probed.length = 0;
+      }
     }
   };
 

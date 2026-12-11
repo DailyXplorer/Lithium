@@ -442,4 +442,76 @@ struct ExtensionCompatibilityTests {
         }
         #expect(focuses.contains(-1), "no window focused: \(focuses)")
     }
+
+    /// Options pages receive `extension-compat.js` (so Chrome-only APIs like `sidePanel`, `offscreen`,
+    /// `action.getUserSettings`, and `runtime.getPlatformInfo` don't crash settings UI), and
+    /// `ExtensionPopupDelegate` opens allowed popup links in a browser tab while refusing `file://`.
+    @Test func optionsPageShimsAndPopupLinksWorkEndToEnd() async throws {
+        let id = "aabbccddeeff11223344556677889900"
+        let files = [
+            "manifest.json": #"""
+                {"manifest_version": 3, "name": "Portable", "version": "1.0",
+                 "permissions": ["sidePanel", "offscreen"],
+                 "action": {},
+                 "options_ui": {"page": "options.html"},
+                 "background": {"service_worker": "bg.js"}}
+                """#,
+            "bg.js": """
+                chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+                """,
+            "options.html": """
+                <!doctype html><head><title>Options</title></head>
+                <body><script src="options.js"></script></body>
+                """,
+            "options.js": """
+                (async () => {
+                  try {
+                    const hasOffscreen = await chrome.offscreen.hasDocument();
+                    const userSettings = await chrome.action.getUserSettings();
+                    const platform = await chrome.runtime.getPlatformInfo();
+                    document.documentElement.setAttribute('data-ok', `${hasOffscreen}:${userSettings.isOnToolbar}:${platform.os}`);
+                  } catch (e) {
+                    document.documentElement.setAttribute('data-ok', 'ERR:' + e.message);
+                  }
+                })();
+                """,
+        ]
+        let browser = Browser()
+        await browser.extensions.waitUntilLoaded()
+        try await browser.extensions.install(archive: try archive(files), id: id)
+        defer { Task { await browser.extensions.remove(id: id) } }
+
+        let optionsURL = try #require(browser.extensions.optionsURL(for: id))
+        #expect(optionsURL.lastPathComponent == "options.html")
+        let optionsTab = browser.newTab(url: optionsURL, configuration: browser.extensions.configuration(for: optionsURL))
+        defer { browser.close(optionsTab) }
+        #expect(try await waitForTitle("Options", in: optionsTab) == "Options")
+
+        var status: String?
+        for _ in 0..<50 where status == nil {
+            status = try? await optionsTab.webView.callAsyncJavaScript("return document.documentElement.getAttribute('data-ok')", contentWorld: .page) as? String
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(status == "false:true:mac")
+
+        // Popup `window.open` delegates through `ExtensionPopupDelegate` to a browser tab and refuses `file://`.
+        let popupConfig = WKWebViewConfiguration()
+        popupConfig.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let popupWebView = WKWebView(frame: .init(x: 0, y: 0, width: 300, height: 200), configuration: popupConfig)
+        let popupDelegate = ExtensionPopupDelegate(extensions: browser.extensions)
+        popupWebView.uiDelegate = popupDelegate
+        popupWebView.loadHTMLString("<!doctype html><body>popup</body>", baseURL: URL(string: "https://example.com/")!)
+        for _ in 0..<30 where popupWebView.isLoading {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let target = URL(string: "https://example.com/settings")!
+        let forbidden = URL(string: "file:///etc/hosts")!
+        _ = try await popupWebView.callAsyncJavaScript("window.open('https://example.com/settings', '_blank'); window.open('file:///etc/hosts', '_blank');", contentWorld: .page)
+        for _ in 0..<30 where !browser.tabs.contains(where: { $0.url == target }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(browser.tabs.contains { $0.url == target })
+        #expect(!browser.tabs.contains { $0.url == forbidden })
+        browser.tabs.filter { $0.url == target }.forEach(browser.close)
+    }
 }

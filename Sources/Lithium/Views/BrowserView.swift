@@ -336,7 +336,10 @@ struct PeekTracker: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) { report(.outside) }
 
         private func track(_ event: NSEvent) {
-            report(locate(convert(event.locationInWindow, from: nil)))
+            let point = convert(event.locationInWindow, from: nil)
+            // A mouseMoved delivered past the strip (after a missed mouseExited or window transition)
+            // is outside, not `.near`.
+            report(bounds.contains(point) ? locate(point) : .outside)
         }
 
         /// Only changes reach SwiftUI, so a moving pointer doesn't redraw anything.

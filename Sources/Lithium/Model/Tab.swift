@@ -31,7 +31,12 @@ final class PutAwayWebView: NSObject, WKNavigationDelegate {
 final class Tab: NSObject, Identifiable {
     let id = UUID()
     var pinID: Pin.ID? {
-        didSet { if (oldValue == nil) != (pinID == nil) { pinnedChanged() } }
+        didSet {
+            if (oldValue == nil) != (pinID == nil) {
+                pinnedChanged()
+                tellExtensions(.pinned)
+            }
+        }
     }
     private(set) var unread = UnreadBadge()
     /// The icon the page declares: it wins over the icon cached for its site, which may be a day old.
@@ -277,6 +282,7 @@ final class Tab: NSObject, Identifiable {
         didSet {
             if let loadedWebView { applyMute(to: loadedWebView) }
             if isMuted { browser?.nowPlaying.mute(self) }
+            if isMuted != oldValue { tellExtensions(.muted) }
         }
     }
 
@@ -845,7 +851,12 @@ final class Tab: NSObject, Identifiable {
                 MainActor.assumeIsolated { self?.progress = webView.estimatedProgress }
             },
             webView.observe(\.pageZoom, options: .initial) { [weak self] webView, _ in
-                MainActor.assumeIsolated { self?.zoom = webView.pageZoom }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let changed = self.zoom != webView.pageZoom
+                    self.zoom = webView.pageZoom
+                    if changed { self.tellExtensions(.zoomFactor) }
+                }
             },
             webView.observe(\.canGoBack) { [weak self] webView, _ in
                 MainActor.assumeIsolated { self?.canGoBack = webView.canGoBack }
@@ -858,6 +869,7 @@ final class Tab: NSObject, Identifiable {
         if let hearing = Hearing(webView, changed: { [weak self] in
             guard let self, !self.isAsleep else { return }
             self.browser?.nowPlaying.hearingChanged(self)
+            self.tellExtensions(.playingAudio)
         }) {
             observations.append(hearing)
         }
@@ -866,6 +878,15 @@ final class Tab: NSObject, Identifiable {
     private func tellExtensions(_ properties: WKWebExtension.TabChangedProperties) {
         guard !isAsleep, let browser, browser.tabs.contains(self) || browser.quickLinks.contains(self) else { return }
         browser.extensions.didChange(properties, of: self)
+    }
+
+    func extensionMenuItems() -> [NSMenuItem] {
+        browser?.extensions.menuItems(for: self) ?? []
+    }
+
+    func performExtensionCommand(for event: NSEvent) -> Bool {
+        guard !isEphemeral, !NativeInput.isAgents(event) else { return false }
+        return browser?.extensions.performCommand(for: event) ?? false
     }
 
     private func applyProtections(for url: URL, if stillWanted: (() -> Bool)? = nil) async {
@@ -1871,6 +1892,10 @@ extension Tab: WKWebExtensionTab {
         browser?.extensions.tabs.firstIndex(of: self) ?? NSNotFound
     }
 
+    func parentTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
+        opener ?? scriptOpener
+    }
+
     func webView(for context: WKWebExtensionContext) -> WKWebView? {
         isAsleep ? nil : webView
     }
@@ -1883,8 +1908,57 @@ extension Tab: WKWebExtensionTab {
         url
     }
 
+    func pendingURL(for context: WKWebExtensionContext) -> URL? {
+        isLoading ? url : nil
+    }
+
     func isPinned(for context: WKWebExtensionContext) -> Bool {
         pinID != nil
+    }
+
+    func setPinned(_ pinned: Bool, for context: WKWebExtensionContext) async throws {
+        guard let browser, !isEphemeral else { return }
+        if pinned, pinID == nil, url != nil {
+            browser.pin(self)
+        } else if !pinned, let pinID, let pin = browser.pins.first(where: { $0.id == pinID }) {
+            browser.unpin(pin, keepingPageIn: browser.window(of: self))
+        }
+    }
+
+    func isPlayingAudio(for context: WKWebExtensionContext) -> Bool {
+        isPlayingAudio == true
+    }
+
+    func isMuted(for context: WKWebExtensionContext) -> Bool {
+        isMuted
+    }
+
+    func setMuted(_ muted: Bool, for context: WKWebExtensionContext) async throws {
+        isMuted = muted
+    }
+
+    func size(for context: WKWebExtensionContext) -> CGSize {
+        loadedWebView?.bounds.size ?? .zero
+    }
+
+    func zoomFactor(for context: WKWebExtensionContext) -> Double {
+        zoom
+    }
+
+    func setZoomFactor(_ zoomFactor: Double, for context: WKWebExtensionContext) async throws {
+        loadedWebView?.pageZoom = zoomFactor
+    }
+
+    func isReaderModeAvailable(for context: WKWebExtensionContext) -> Bool {
+        isReaderAvailable
+    }
+
+    func isReaderModeActive(for context: WKWebExtensionContext) -> Bool {
+        isReading
+    }
+
+    func setReaderModeActive(_ active: Bool, for context: WKWebExtensionContext) async throws {
+        if active != isReading { _ = await toggleReader() }
     }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {
@@ -1893,6 +1967,22 @@ extension Tab: WKWebExtensionTab {
 
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool {
         !isLoading
+    }
+
+    func shouldGrantPermissionsOnUserGesture(for context: WKWebExtensionContext) -> Bool {
+        true
+    }
+
+    func snapshot(using configuration: WKSnapshotConfiguration, for context: WKWebExtensionContext) async throws -> NSImage? {
+        guard !isAsleep, let webView = loadedWebView else { return nil }
+        return try await webView.takeSnapshot(configuration: configuration)
+    }
+
+    func duplicate(using configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext) async throws -> (any WKWebExtensionTab)? {
+        guard let browser else { return nil }
+        let copy = browser.newTab(url: url, selecting: configuration.shouldBeActive, configuration: browser.extensions.configuration(for: url))
+        if configuration.shouldBeMuted { copy.isMuted = true }
+        return copy
     }
 
     /// Not the user's pick: their typing in the address bar goes on, and doesn't land in this page.

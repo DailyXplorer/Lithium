@@ -442,4 +442,87 @@ struct ExtensionCompatibilityTests {
         }
         #expect(focuses.contains(-1), "no window focused: \(focuses)")
     }
+
+    /// `chrome.windows.create` opens the requested URL (and refuses local files),
+    /// `chrome.contextMenus` surfaces items on normal tabs only, and extended `WKWebExtensionTab`
+    /// controls update mute and zoom state.
+    @Test func windowsCreateContextMenusAndTabControlsWorkEndToEnd() async throws {
+        let id = "aabbccddeeff11223344556677889900"
+        let files = [
+            "manifest.json": #"""
+                {"manifest_version": 3, "name": "WebKitAPIs", "version": "1.0",
+                 "permissions": ["tabs", "contextMenus"],
+                 "optional_permissions": ["cookies"],
+                 "optional_host_permissions": ["https://example.com/*"],
+                 "options_ui": {"page": "options.html"},
+                 "background": {"service_worker": "bg.js"}}
+                """#,
+            "bg.js": """
+                chrome.contextMenus.create({ id: 'pick', title: 'Portable Action', contexts: ['all'] });
+                """,
+            "options.html": """
+                <!doctype html><head><title>Options</title></head><body></body>
+                """,
+        ]
+        let browser = Browser()
+        await browser.extensions.waitUntilLoaded()
+        try await browser.extensions.install(archive: try archive(files), id: id)
+        defer { Task { await browser.extensions.remove(id: id) } }
+
+        let context = try #require(browser.extensions.contexts[id])
+        let optionsURL = try #require(context.optionsPageURL)
+        let optionsTab = browser.newTab(url: optionsURL, configuration: browser.extensions.configuration(for: optionsURL))
+        defer { browser.close(optionsTab) }
+        #expect(try await waitForTitle("Options", in: optionsTab) == "Options")
+
+        // `chrome.windows.create` opens a tab for an allowed URL and refuses local files.
+        let created = try? await optionsTab.webView.callAsyncJavaScript(
+            "const w = await chrome.windows.create({ url: 'https://example.com/' }); return w?.id != null",
+            contentWorld: .page
+        ) as? Bool
+        #expect(created == true)
+        #expect(browser.tabs.contains { $0.url == URL(string: "https://example.com/") })
+        let refusedFile = try? await optionsTab.webView.callAsyncJavaScript(
+            "try { await chrome.windows.create({ url: 'file:///etc/hosts' }); return false; } catch { return true; }",
+            contentWorld: .page
+        ) as? Bool
+        #expect(refusedFile == true)
+
+        // `chrome.contextMenus` surfaces items on normal tabs and never on private tabs.
+        let normalTab = browser.newTab(url: URL(string: "https://example.com/")!)
+        let privateTab = browser.newTab(url: URL(string: "https://example.com/")!, privateStore: .nonPersistent())
+        defer { browser.close(normalTab); browser.close(privateTab) }
+        var menuTitles: [String] = []
+        for _ in 0..<50 where menuTitles.isEmpty {
+            menuTitles = browser.extensions.menuItems(for: normalTab).map(\.title)
+            if menuTitles.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(menuTitles.contains("Portable Action"))
+        #expect(browser.extensions.menuItems(for: privateTab).isEmpty)
+
+        // Extended WKWebExtensionTab controls (mute, zoom).
+        try await normalTab.setMuted(true, for: context)
+        #expect(normalTab.isMuted(for: context))
+        try await normalTab.setZoomFactor(1.25, for: context)
+        #expect(abs(normalTab.zoomFactor(for: context) - 1.25) < 0.01)
+
+        // Revoking an optional permission from JS (`chrome.permissions.remove`) clears persisted state.
+        context.setPermissionStatus(.grantedExplicitly, for: .cookies)
+        let hostPattern = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+        context.setPermissionStatus(.grantedExplicitly, for: hostPattern)
+        for _ in 0..<50 where browser.extensions.installed.first(where: { $0.id == id })?.grantedPermissions != ["cookies"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(browser.extensions.installed.first(where: { $0.id == id })?.grantedPermissions == ["cookies"])
+        let removed = try? await optionsTab.webView.callAsyncJavaScript(
+            "return await chrome.permissions.remove({ permissions: ['cookies'], origins: ['https://example.com/*'] })",
+            contentWorld: .page
+        ) as? Bool
+        #expect(removed == true)
+        for _ in 0..<50 where browser.extensions.installed.first(where: { $0.id == id })?.grantedPermissions != nil || browser.extensions.installed.first(where: { $0.id == id })?.grantedMatchPatterns != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(browser.extensions.installed.first(where: { $0.id == id })?.grantedPermissions == nil)
+        #expect(browser.extensions.installed.first(where: { $0.id == id })?.grantedMatchPatterns == nil)
+    }
 }

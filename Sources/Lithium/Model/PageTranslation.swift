@@ -71,6 +71,10 @@ final class PageWebView: WKWebView {
         translation?.adjust(menu, in: self, at: convert(event.locationInWindow, from: nil))
         PageOverrides.addForcePaste(to: menu, in: self)
         Passwords.addOpenPasswords(to: menu)
+        if let items = tab?.extensionMenuItems(), !items.isEmpty {
+            menu.addItem(.separator())
+            items.forEach(menu.addItem)
+        }
         menuSelection = ""
     }
 
@@ -124,9 +128,11 @@ final class PageWebView: WKWebView {
         super.keyDown(with: event)
     }
 
-    /// Lithium's shortcuts before the page's (`Shortcuts`).
+    /// Lithium's shortcuts before extension commands and the page's (`Shortcuts`).
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        Shortcuts.performInMenu(event, menu: Self.mainMenu()) || super.performKeyEquivalent(with: event)
+        Shortcuts.performInMenu(event, menu: Self.mainMenu())
+            || tab?.performExtensionCommand(for: event) == true
+            || super.performKeyEquivalent(with: event)
     }
 
     /// The app's menu bar; a test's own menu stands in for it.

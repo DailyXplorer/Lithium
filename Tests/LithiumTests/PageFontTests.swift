@@ -17,6 +17,7 @@ struct PageFontTests {
         <p id="text">Hello</p>
         <i id="fa" class="fa fa-user"></i>
         <span id="mystery" class="mystery"></span>
+        <span id="padded" class="mystery" style="font-family: acme">&nbsp;&#x2003;&nbsp;</span>
         <span id="material" class="material">home</span>
         <div class="deep"><div class="deeper"><p id="important">Styled</p></div></div>
         <pre id="code"><span id="token">let</span></pre>
@@ -29,14 +30,15 @@ struct PageFontTests {
         """
 
     private static let probe = """
-        const late = document.createElement('i');
+        const late = document.createElement('a');
+        late.href = 'https://example.com/';
         late.id = 'late';
         late.className = 'fa fa-user';
         document.body.append(late);
         document.getElementById('restyled').className = 'fa fa-user';
         await new Promise((resolve) => setTimeout(resolve, 400));
         const first = (id) => getComputedStyle(document.getElementById(id)).fontFamily.split(',')[0].replace(/"/g, '').trim();
-        const ids = ['text', 'fa', 'mystery', 'material', 'important', 'code', 'token', 'late', 'restyled'];
+        const ids = ['text', 'fa', 'mystery', 'padded', 'material', 'important', 'code', 'token', 'late', 'restyled'];
         const fonts = Object.fromEntries(ids.map((id) => [id, first(id)]));
         const shadow = document.getElementById('host').shadowRoot;
         fonts.shadowText = getComputedStyle(shadow.querySelector('p')).fontFamily.split(',')[0].replace(/"/g, '').trim();
@@ -84,6 +86,7 @@ struct PageFontTests {
         #expect(fonts["late"] == "Font Awesome 6 Free")
         #expect(fonts["restyled"] == "Font Awesome 6 Free")
         #expect(fonts["mystery"] == "brandglyphs")
+        #expect(fonts["padded"] == "acme")
         #expect(fonts["material"] == "Material Symbols Outlined")
         #expect(fonts["code"] == "Menlo")
         #expect(fonts["token"] == "Menlo")

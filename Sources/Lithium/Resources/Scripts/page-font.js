@@ -34,7 +34,8 @@
     return value !== null && value.toLowerCase() !== 'false';
   };
   const inEditor = (node) => {
-    let el = node.host ?? (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    // A shadow root's host is an element, but a link's host is a string.
+    let el = node.nodeType === Node.ELEMENT_NODE ? node : node.host ?? node.parentElement;
     while (el) {
       if (isEditableSelf(el)) return true;
       el = el.parentElement;
@@ -79,19 +80,12 @@
   // Replaced and form elements draw no glyph of their own and have no ::before or ::after.
   const NO_GLYPHS = new Set(['img', 'input', 'textarea', 'select', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'picture', 'source', 'track', 'hr']);
 
-  // Avoid allocating a trimmed substring on every leaf element during initial scan.
-  const hasShortText = (text) => {
-    let start = 0, end = text.length;
-    while (start < end && text.charCodeAt(start) <= 32) start++;
-    while (end > start && text.charCodeAt(end - 1) <= 32) end--;
-    return end - start <= 2;
-  };
-
   const keepsOwnFont = (element) => {
     if (isSpecialStack(getComputedStyle(element).fontFamily)) return true;
     if (element.firstElementChild || NO_GLYPHS.has(element.localName)) return false;
     const text = element.textContent;
-    if (!hasShortText(text)) return false;
+    // Icon buttons often pad a single glyph with non-breaking or em spaces.
+    if (text.length > 2 && text.trim().length > 2) return false;
     return PRIVATE_USE.test(text)
       || PRIVATE_USE.test(getComputedStyle(element, '::before').content)
       || PRIVATE_USE.test(getComputedStyle(element, '::after').content);

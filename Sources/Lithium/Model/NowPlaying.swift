@@ -198,7 +198,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
         let isMain = frameInfo.isMainFrame
         // A main-frame message queued from the previous page carries the old URL after didCommit.
         if isMain, let fromURL = frameInfo.request.url, let currentURL = tab.loadedWebView?.url,
-           Self.documentKey(fromURL) != Self.documentKey(currentURL) { return }
+           fromURL != currentURL, Self.documentKey(fromURL) != Self.documentKey(currentURL) { return }
         let frame = Frame(id: id, info: isMain ? nil : frameInfo, isSubframe: !isMain)
         if body["audio"] != nil { return receiveAudio(from: tab, frame: frame) }
         if body["released"] != nil { return free(tab) }
@@ -218,8 +218,13 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     /// reported it.
     func receive(_ media: Media?, from tab: Tab, frame: Frame = Frame(id: ""), lasted: Bool = false) {
         let key = ObjectIdentifier(tab)
-        if !frame.id.isEmpty, staleFrames[key]?.contains(frame.id) == true, media?.isRestored != true { return }
-        if !frame.id.isEmpty { seenFrames[key, default: []].insert(frame.id) }
+        if !frame.id.isEmpty {
+            // Only the first message from a page in the back-forward cache says "restored".
+            // Accept its later play and pause events under the same id.
+            if media?.isRestored == true { staleFrames[key]?.remove(frame.id) }
+            if staleFrames[key]?.contains(frame.id) == true { return }
+            seenFrames[key, default: []].insert(frame.id)
+        }
         let holds = tab === self.tab && frame.id == self.frame?.id
         if unheard[key]?.frame.id == frame.id { unheard[key] = nil }
         // Kept only for the same sound: another one (a second ping) may still be heard at the old check.
@@ -400,7 +405,9 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
         if pageGone {
             let key = ObjectIdentifier(tab)
             if retireFrames, let seen = seenFrames.removeValue(forKey: key), browser?.tabs.contains(tab) == true {
-                staleFrames[key, default: []].formUnion(seen)
+                // Retire the outgoing document only. A long-lived tab must not accumulate
+                // frame ids for every site in its browsing history.
+                staleFrames[key] = seen
             } else {
                 seenFrames[key] = nil
                 staleFrames[key] = nil

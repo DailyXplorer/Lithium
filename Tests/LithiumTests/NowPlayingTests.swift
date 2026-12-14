@@ -1115,6 +1115,29 @@ struct NowPlayingBrowserTests {
         #expect(player.shownTab(besides: second) === first, "another tab's video is other media")
     }
 
+    /// The frame can start a different track without loading a new document.
+    @Test func mediaMessagesSurvivePushState() async throws {
+        let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<title>Album</title>")])
+        defer { listener.cancel() }
+        let browser = Browser()
+        let tab = browser.newTab(url: base)
+        defer { browser.close(tab) }
+        for _ in 0..<200 where tab.isLoading || tab.title != "Album" {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(tab.title == "Album")
+        _ = try await tab.webView.evaluateJavaScript("history.pushState(null, '', '/watch?v=next'); true")
+        for _ in 0..<100 where tab.url?.path != "/watch" { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(tab.url?.path == "/watch")
+        _ = try await tab.webView.evaluateJavaScript("""
+            webkit.messageHandlers.lithiumNowPlaying.postMessage({
+                frame: 'album', media: { paused: false, duration: 120, title: 'Second' }
+            }); true
+            """)
+        for _ in 0..<100 where browser.nowPlaying.media?.title != "Second" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(browser.nowPlaying.media?.title == "Second")
+    }
+
     /// A late IPC message from an outgoing document (queued before `didCommit`) must not resurrect
     /// the mini player on the new page, while a fresh frame ID from the new document still claims.
     @Test func dropsStaleMessageFromPreviousDocumentAfterDiscard() {
@@ -1137,14 +1160,29 @@ struct NowPlayingBrowserTests {
         #expect(player.tab === tab, "the new document's own frame claims normally")
     }
 
+    /// WebKit can restore the same frame id. Its next ordinary play/pause message is still current.
+    @Test func restoredFrameCanKeepReportingPlayback() {
+        let browser = Browser()
+        let tab = browser.newTab()
+        let player = browser.nowPlaying
+        let frame = NowPlaying.Frame(id: "restored")
+        let playing = NowPlaying.Media(message: ["paused": false, "duration": 60], at: Date())
+        player.receive(playing, from: tab, frame: frame)
+        player.discard(tab, retireFrames: true)
+        let restored = NowPlaying.Media(message: ["paused": true, "restored": true], at: Date())
+        player.receive(restored, from: tab, frame: frame)
+        #expect(player.media?.isPaused == true)
+        player.receive(playing, from: tab, frame: frame)
+        #expect(player.media?.isPaused == false)
+    }
+
     /// When a subframe holds the player paused and WebKit hears the tab again, both the subframe
     /// and the main frame are asked to resync so playback state doesn't stay stuck paused.
     @Test func syncsSubframeWhenWebKitHearsTabAgain() {
         let browser = Browser()
         let tab = browser.newTab()
         let player = browser.nowPlaying
-        var heard = true
-        player.isHeard = { _ in heard }
+        player.isHeard = { _ in true }
         var commands: [(String, Bool)] = []
         player.tell = { _, command, frame in commands.append((command, frame != nil)) }
 

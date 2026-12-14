@@ -65,7 +65,7 @@ final class Tab: NSObject, Identifiable {
         return webView
     }
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
-    /// Nil for a tab restored asleep at launch: made when it first needs a web view.
+    /// Sleeping tabs (including restored ones) wait until wake to allocate WebKit's controllers.
     @ObservationIgnored private var configuration: WKWebViewConfiguration?
     /// For tests.
     var hasConfiguration: Bool { configuration != nil }
@@ -560,9 +560,11 @@ final class Tab: NSObject, Identifiable {
         guard ReaderMode.showsButton || hasRead, let webView = loadedWebView, !webView.isLoading else { return }
         let marks = commits
         readerRecheck?.cancel()
-        readerRecheck = Task { [weak self] in
+        // The tab can sleep and wake on a different page before the delay ends.
+        readerRecheck = Task { [weak self, weak webView] in
             try? await Task.sleep(for: .seconds(1))
-            guard let self, !Task.isCancelled, commits == marks, !webView.isLoading, browser?.isOnScreen(self) == true else { return }
+            guard let self, !Task.isCancelled, let webView, webView === loadedWebView,
+                  commits == marks, !webView.isLoading, browser?.isOnScreen(self) == true else { return }
             checkReader()
         }
     }
@@ -746,7 +748,8 @@ final class Tab: NSObject, Identifiable {
         browser?.tabs.forEach { if $0.opener === self { $0.opener = nil } }
     }
 
-    func sleep(configuration: WKWebViewConfiguration) {
+    /// Only a load switching to or from an extension already has the next page's configuration.
+    func sleep(configuration: WKWebViewConfiguration? = nil) {
         guard !isAsleep else { return }
         browser?.window(of: self).videoPopout.discard(self)
         browser?.nowPlaying.discard(self)
@@ -796,6 +799,8 @@ final class Tab: NSObject, Identifiable {
         endResubmissionSheet()
         endDialogSheet()
         observations.removeAll()
+        readerRecheck?.cancel()
+        readerRecheck = nil
         // A favicon fetch holds the tab and its web view, and can last a minute on a page that
         // names many icons: a closed tab's page would keep running until it ends.
         faviconLoad?.cancel()
@@ -1601,7 +1606,7 @@ extension Tab: WKNavigationDelegate {
         answerHiddenDialog()
         guard let browser else { return }
         guard browser.isOnScreen(self) else {
-            sleep(configuration: browser.makeConfiguration(for: url))
+            sleep()
             return
         }
         if let last = lastCrashReload, Date().timeIntervalSince(last) < 10 {

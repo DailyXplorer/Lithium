@@ -15,14 +15,20 @@
   const cancel = clearTimeout.bind(globalThis);
   const session = navigator.mediaSession;
   const handlers = {};
-  // Set by the page for the media then active, and kept for it: another media has its own.
+  // A page may remove its video without resetting Media Session. Keep the clock for a
+  // player it reuses, without retaining a discarded video or its detached DOM subtree.
   let position = null;
+  // null means the clock has no owner yet. A collected owner returns undefined, so the
+  // next track can't inherit that clock as if it were set before the first play.
+  const positionOwner = () => position?.media && position.media.deref();
   // Drawn small here, so the app never fetches what the page names.
   let art = { src: null, data: null };
   let active = null;
   // Each media seen playing, the first started first.
   const playing = new Set();
-  let reported = false;
+  let reported = null;
+  let reportedAt = 0;
+  let positionOnly = false;
   let restored = false;
   let timer = 0;
   // 'heard' or 'silent', as the app tells it, for a frame that never played a media element.
@@ -37,11 +43,11 @@
 
   const isAudible = (media) => !media.muted && media.volume > 0;
   const isPlaying = (media) => !!media && !media.paused && !media.ended;
-  const isRunning = (media) => media ? isPlaying(media) : sound === 'heard';
+  const isRunning = (media) => media === null ? sound === 'heard' : isPlaying(media);
 
   const positionNow = () => position.time + (position.running ? (performance.now() - position.at) / 1000 * position.rate : 0);
   const anchor = () => {
-    if (position) position = { ...position, time: positionNow(), at: performance.now(), running: isRunning(position.media) };
+    if (position) position = { ...position, time: positionNow(), at: performance.now(), running: isRunning(positionOwner()) };
   };
 
   const report = () => {
@@ -49,7 +55,7 @@
     const media = active;
     if (!media && (hadMedia || !sound)) {
       if (reported) send(null);
-      reported = false;
+      reported = null;
       restored = false;
       return;
     }
@@ -57,13 +63,13 @@
     const paused = !isRunning(media);
     // A page that sets the position knows it better than its media element (a streamed
     // element's time and duration may span several tracks).
-    const own = position?.media === media;
+    const own = positionOwner() === media;
     const time = own ? positionNow() : media?.currentTime ?? 0;
     const duration = own ? position.duration : media?.duration;
     // The page can replace what drawing the picture uses: without it, the player still shows the media.
     let picture = null;
     try { picture = draw(artwork(metadata?.artwork)); } catch {}
-    send({
+    const next = {
       title: metadata?.title || null,
       artist: metadata?.artist || null,
       artwork: picture,
@@ -74,16 +80,29 @@
       duration: Number.isFinite(duration) && duration > 0 ? duration : null,
       live: duration === Infinity,
       source: media ? source(media) : heard,
-      rate: media?.playbackRate || 1,
+      rate: own ? position.rate : media?.playbackRate || 1,
       previous: !!handlers.previoustrack || !!youTubeButton('prev'),
       next: !!handlers.nexttrack || !!youTubeButton('next'),
       restored,
-    });
-    reported = true;
+    };
+    // The sidebar advances its own clock. Compare against the last report actually sent so
+    // small errors cannot accumulate. Never suppress a media event or a reply to WebKit.
+    const now = performance.now();
+    if (positionOnly && reported && own && !paused && duration > 0) {
+      const predicted = reported.time + (now - reportedAt) / 1000 * reported.rate;
+      if (Math.abs(next.time - predicted) < 0.25
+        && Object.keys(next).every(key => key === 'time' || next[key] === reported[key])) return;
+    }
+    send(next);
+    reported = next;
+    reportedAt = now;
     restored = false;
   };
 
-  const schedule = () => { timer ||= later(report, 100); };
+  const schedule = (onlyPosition = false) => {
+    positionOnly = onlyPosition && (!timer || positionOnly);
+    timer ||= later(report, 100);
+  };
 
   // The smallest picture still sharp at the player's size, else the largest there is.
   const artwork = (images) => {
@@ -144,7 +163,7 @@
     const audible = [...playing].filter(isAudible);
     const kept = isGone(active) ? null : active;
     active = audible.includes(kept) ? kept : audible.at(-1) ?? kept;
-    if (position && !position.media) position = { ...position, media: active };
+    if (position && !position.media && active) position.media = new WeakRef(active);
     anchor();
     if (media !== active && active === before) return;
     hadMedia ||= !!active;
@@ -165,6 +184,8 @@
     if (media.isConnected) attached.add(media);
     // Rewound or given another file, it plays another sound (a second ping); a loop plays on the same.
     if (event.type === 'seeked' && !media.loop || event.type === 'emptied') ids.delete(media);
+    // Playlists reuse the element. The old file's position must not override the next one's clock.
+    if (event.type === 'emptied' && positionOwner() === media) position = null;
     if (isPlaying(media)) playing.add(media);
     const before = active;
     if (media === active && event.type === 'emptied' && !media.currentSrc) active = null;
@@ -218,9 +239,9 @@
     proto.setPositionState = function (state) {
       const result = setPositionState.apply(this, arguments);
       position = state && Number.isFinite(state.position)
-        ? { time: state.position, duration: state.duration, rate: state.playbackRate || 1, at: performance.now(), running: isRunning(active), media: active }
+        ? { time: state.position, duration: state.duration, rate: state.playbackRate || 1, at: performance.now(), running: isRunning(active), media: active && new WeakRef(active) }
         : null;
-      schedule();
+      schedule(true);
       return result;
     };
     for (const name of ['metadata', 'playbackState']) {
@@ -241,7 +262,7 @@
     cancel(timer);
     timer = 0;
     if (reported) send(null);
-    reported = false;
+    reported = null;
     sound = null;
   });
   addEventListener('pageshow', (event) => {

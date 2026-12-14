@@ -12,6 +12,7 @@
   const now = Date.now;
   const apply = Reflect.apply;
   const listen = EventTarget.prototype.addEventListener;
+  const unlisten = EventTarget.prototype.removeEventListener;
   const then = Promise.prototype.then;
   const formValues = FormData.prototype.values;
   const [FileBody, StreamBody, Form] = [Blob, ReadableStream, FormData];
@@ -68,6 +69,14 @@
   const started = (upload) => { uploads.add(upload); report(); };
   const ended = (upload) => { if (uploads.delete(upload)) report(); };
 
+  // File chunks can reuse one request. Detach both listeners when it ends or reopens,
+  // or each chunk keeps checking the state of every later one.
+  function finish(event) {
+    if (event.type === 'readystatechange' && this.readyState !== 1) return;
+    apply(unlisten, this, ['loadend', finish]);
+    apply(unlisten, this, ['readystatechange', finish]);
+    ended(this);
+  }
   const xhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = {
     send(body) {
@@ -75,11 +84,9 @@
       const result = apply(xhrSend, this, arguments);
       // A synchronous one is over already. Opened again, one stops without a `loadend`.
       if (file && this.readyState !== 4) {
-        const xhr = this;
-        const end = () => ended(xhr);
-        apply(listen, xhr, ['loadend', end]);
-        apply(listen, xhr, ['readystatechange', () => { if (xhr.readyState === 1) end(); }]);
-        started(xhr);
+        apply(listen, this, ['loadend', finish]);
+        apply(listen, this, ['readystatechange', finish]);
+        started(this);
       }
       return result;
     },

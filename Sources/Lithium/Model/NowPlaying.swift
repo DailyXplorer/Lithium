@@ -165,9 +165,11 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     }
     @ObservationIgnored private let channels = NSHashTable<WKUserContentController>.weakObjects()
 
-    /// None while the tab's video is in the floating player, which already shows it.
+    /// Keep a paused track for when its tab comes back, including either side of a split.
+    /// The floating player already has its own controls.
     func shownTab(besides popout: Tab?) -> Tab? {
-        tab === popout ? nil : tab
+        guard let tab, tab !== popout else { return nil }
+        return media?.isPaused == true && browser?.isShown(tab) != true ? nil : tab
     }
 
     /// The script each time (a configuration is made, and before each page); the channel once.
@@ -209,9 +211,14 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
         if unheard[key]?.frame.id == frame.id { unheard[key] = nil }
         // Kept only for the same sound: another one (a second ping) may still be heard at the old check.
         let waited = unproven[key]?.removeValue(forKey: frame.id)
-        let next = holds && media?.isPaused != false ? behind[key]?.values.max { $0.media.reportedAt < $1.media.reportedAt } : nil
-        if behind[key]?[frame.id] != nil {
+        let stillAudible = media?.isPaused == false && media?.isAudible == true
+        let next = holds && !stillAudible ? behind[key]?.values.max { $0.media.reportedAt < $1.media.reportedAt } : nil
+        if let background = behind[key]?[frame.id] {
             behind[key]?[frame.id] = media.flatMap { !$0.isPaused && $0.isAudible ? (media: $0, frame: frame) : nil }
+            // A progress report from music still playing behind a video updates the fallback.
+            // Only a new sound or a restart can take the controls back from that video.
+            if self.tab === tab, !holds, let media, !media.isPaused, media.isAudible,
+               background.media.source == media.source { return }
         }
         // An iframe's word needs WebKit's ear, back from the back-forward cache too.
         let isTrusted = !frame.isSubframe || isHeard(tab) != false
@@ -220,8 +227,9 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
             !media.isPaused && media.isAudible && !tab.isMuted && isTrusted && lasts(media)
         }
         if let media, holds || claims(media) || media.isRestored && self.tab == nil && !tab.isMuted && isTrusted {
+            // A toggle belongs to one source. A playlist may reuse the frame for the next track.
+            if !holds || reported?.source != media.source { expected = nil }
             if !holds {
-                expected = nil
                 // Another sound took the player: none still waiting takes it back.
                 if !media.isPaused { unproven.removeAll() }
                 // A third tab's word leaves the claim on the tab heard before.
@@ -269,7 +277,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
             // Turned down only for want of WebKit's ear, which hears no muted tab.
             unheard[key] = (media, frame)
         }
-        // The frame shown stopped: another of the tab's, playing on, shows instead.
+        // The frame shown stopped or went mute. Prefer another still playing over a silent card.
         if let next {
             behind[key]?[next.frame.id] = nil
             receive(next.media, from: tab, frame: next.frame)

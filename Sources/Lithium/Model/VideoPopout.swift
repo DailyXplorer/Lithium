@@ -29,6 +29,9 @@ final class VideoPopout {
 
     private static let script = Resources.bundle.url(forResource: "video-popout", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    // Every tab switch asks the departing page. Send the player and its CSS only to a page that needs it.
+    static let playingScript = Resources.bundle.url(forResource: "video-playing", withExtension: "js")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
     private static let pollInterval: Duration = .milliseconds(500)
     /// How long the page holds the state check of a paused video that doesn't change (in ms).
     static let pausedWait = 5000
@@ -41,15 +44,21 @@ final class VideoPopout {
             request += 1
             pending = nil
         }
-        guard let previous, previous !== tab, !previous.isAsleep, previous.pdf == nil else { return }
+        guard let previous, previous !== tab, !previous.isAsleep, previous.pdf == nil,
+              let page = previous.loadedWebView else { return }
         // A request only once the page plays: leaving a tab that plays nothing leaves another
         // tab's video on its way to the player alone.
         let current = request
-        Task {
-            let playing = try? await Self.run("playing", in: previous.webView)
-            guard playing as? Bool == true, current == request, isOutOfSight(previous) else { return }
-            request += 1
-            await show(previous, request: request)
+        // A busy page can take seconds to answer. Awaiting it in a task would keep the
+        // web view alive even after the tab sleeps. Only a positive reply needs a task.
+        page.callAsyncJavaScript(Self.playingScript, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak page, weak previous] result in
+            guard (try? result.get()) as? Bool == true else { return }
+            Task { [weak self, weak page, weak previous] in
+                guard let self, let previous, let page, page === previous.loadedWebView,
+                      current == request, isOutOfSight(previous) else { return }
+                request += 1
+                await show(previous, request: request)
+            }
         }
     }
 
@@ -95,6 +104,10 @@ final class VideoPopout {
     }
 
     func discard(_ tab: Tab) {
+        if pending?.tab === tab {
+            request += 1
+            pending = nil
+        }
         if tab === self.tab { hide() }
     }
 
@@ -131,12 +144,15 @@ final class VideoPopout {
     }
 
     private func show(_ tab: Tab, request current: Int) async {
+        guard current == request, let webView = tab.loadedWebView else {
+            if pending?.request == current { pending = nil }
+            return
+        }
         pending = (tab, current)
-        let webView = tab.webView
         let state = try? await Self.run("show", in: webView)
         let newer = pending.map { $0.tab === tab && $0.request != current } ?? false
         if pending?.request == current { pending = nil }
-        let isLive = browser?.tabs.contains(tab) == true && !tab.isAsleep
+        let isLive = browser?.tabs.contains(tab) == true && webView === tab.loadedWebView && !tab.isAsleep
         guard current == request, isLive else {
             // Unless the player has this video or a newer request shows it, the page would be
             // left showing only its video.
@@ -144,8 +160,7 @@ final class VideoPopout {
             return
         }
         guard let playback = Self.playback(from: state) else { return }
-        if let previous = self.tab, previous !== tab {
-            let webView = previous.webView
+        if let previous = self.tab, previous !== tab, let webView = previous.loadedWebView {
             Task { await Self.putBack(webView, pausing: true) }
         }
         self.tab = tab
@@ -160,15 +175,20 @@ final class VideoPopout {
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pollInterval)
-                guard let self, !Task.isCancelled, self.tab === tab else { return }
-                self.update(try? await Self.run("state", in: tab.webView, value: Self.pausedWait), from: tab)
+                guard let self, !Task.isCancelled, self.tab === tab, let page = tab.loadedWebView else { return }
+                let state = try? await Self.run("state", in: page, value: Self.pausedWait)
+                if !Task.isCancelled { self.update(state, from: tab) }
             }
         }
     }
 
     private func send(_ command: String, value: Any = 0) {
-        guard let tab else { return }
-        Task { update(try? await Self.run(command, in: tab.webView, value: value), from: tab) }
+        guard let tab, let page = tab.loadedWebView else { return }
+        Task {
+            guard page === tab.loadedWebView else { return }
+            let state = try? await Self.run(command, in: page, value: value)
+            if page === tab.loadedWebView { update(state, from: tab) }
+        }
     }
 
     private func update(_ state: Any?, from tab: Tab) {
@@ -187,7 +207,7 @@ final class VideoPopout {
         guard let tab else { return nil }
         self.tab = nil
         playback = nil
-        return tab.isAsleep ? nil : tab.webView
+        return tab.loadedWebView
     }
 
     private static func putBack(_ webView: WKWebView, pausing: Bool) async {

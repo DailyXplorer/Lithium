@@ -230,7 +230,7 @@ final class Browser {
     private func sleepIdleTabs(idleFor interval: TimeInterval, sparingPopups: Bool, among candidates: (Tab) -> Bool = { _ in true }) {
         tabs.forEach { $0.noteSound() }
         for tab in tabsThatCanSleep(idleFor: interval, sparingPopups: sparingPopups, among: candidates) {
-            tab.sleep(configuration: makeConfiguration(for: tab.url))
+            tab.sleep()
         }
     }
 
@@ -242,7 +242,8 @@ final class Browser {
     private func sleepCheck(idleFor interval: TimeInterval, sparingPopups: Bool) -> (Tab) -> Bool {
         var paired: Set<ObjectIdentifier> = []
         if sparingPopups {
-            let open = Set(tabs.map { ObjectIdentifier($0) })
+            // Most windows have no popup. Only build the index when we find an opener.
+            lazy var open = Set(tabs.map { ObjectIdentifier($0) })
             for tab in tabs {
                 guard let opener = tab.opener, open.contains(ObjectIdentifier(opener)) else { continue }
                 paired.formUnion([ObjectIdentifier(tab), ObjectIdentifier(opener)])
@@ -253,7 +254,7 @@ final class Browser {
         // tab's going idle, so `interval` alone would never spare it; an upload of files, while it runs.
         // "Sleep Other Tabs" (none) is the user's own choice.
         return { [self] tab in
-            !isShown(tab) && !isPoppedOut(tab)
+            !tab.isAsleep && !isShown(tab) && !isPoppedOut(tab)
                 && !paired.contains(ObjectIdentifier(tab)) && !(sparingPopups && agent?.holds(tab) == true)
                 && !(sparingPopups && tab.hasUnsavedInput(within: 2 * interval))
                 && tab.canSleep(idleFor: interval)
@@ -550,7 +551,7 @@ final class Browser {
             // Pausing leaves a call's microphone and camera on, and a tab in a call never sleeps
             // by itself: it would go on sending them with no window. After `markActive`, which wakes.
             for tab in tabs where tab.windowID == window.id && nowPlaying.isInCall(tab) {
-                tab.sleep(configuration: makeConfiguration(for: tab.url))
+                tab.sleep()
             }
             return
         }

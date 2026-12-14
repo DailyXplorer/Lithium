@@ -56,6 +56,7 @@ final class Browser {
             UserDefaults.standard.set(developerTools, forKey: Preference.developerTools)
             // Quick Link windows' pages too: they are kept out of `tabs`.
             for case let webView? in (tabs + quickLinks.tabs).map(\.loadedWebView) { DeveloperTools.apply(developerTools, to: webView) }
+            extensions.setDeveloperTools(developerTools)
         }
     }
     var canShowWebInspector: Bool { developerTools && commandTab != nil }

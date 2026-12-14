@@ -49,6 +49,12 @@ final class BrowserNSWindow: PageWindow, NSWindowDelegate {
         contentView = NSHostingView(rootView: BrowserView().environment(browser).environment(window))
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard !NativeInput.isAgents(event), model.selectedTab?.isEphemeral != true else { return false }
+        return browser?.extensions.performCommand(for: event) ?? false
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         browser?.windowBecameKey(model)
     }

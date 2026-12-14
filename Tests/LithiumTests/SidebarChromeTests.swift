@@ -49,6 +49,72 @@ struct SidebarChromeTests {
         #expect(abs(pageRect.minX - Layout.sidebarWidth) <= 1, "page card starts beside the sidebar: \(pageRect)")
     }
 
+    /// A hidden player gives the entire space above the toolbar back to the tabs.
+    @Test func pausedPlayerFreesTheSidebarWhenLeavingItsTab() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: Preference.miniPlayer)
+        defaults.set(true, forKey: Preference.miniPlayer)
+        defer { defaults.set(saved, forKey: Preference.miniPlayer) }
+        let (browser, song, window) = try await shownBrowser(sidebarVisible: true)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let other = browser.newTab(selecting: false)
+        let content = try #require(window.contentView)
+        let listHeight = {
+            self.allSubviews(in: content).compactMap { $0 as? NSScrollView }
+                .map { self.topLeftFrame(of: $0, in: content) }
+                .filter { $0.maxX <= Layout.sidebarWidth }
+                .map(\.height).max() ?? 0
+        }
+        let height = listHeight()
+        try #require(height > 0)
+        let player = browser.nowPlaying
+        player.receive(NowPlaying.Media(message: ["paused": false, "duration": 60], at: Date()), from: song)
+        #expect(await waitUntil(5) { listHeight() < height - 50 })
+        player.receive(NowPlaying.Media(message: ["paused": true, "duration": 60], at: Date()), from: song)
+        browser.select(other)
+        #expect(await waitUntil(5) { abs(listHeight() - height) < 1 })
+        browser.select(song)
+        #expect(await waitUntil(5) { listHeight() < height - 50 })
+        defaults.set(false, forKey: Preference.miniPlayer)
+        #expect(await waitUntil(5) { abs(listHeight() - height) < 1 })
+    }
+
+    /// A switch updates both highlights even when several selections land in a single frame.
+    @Test func tabHighlightFollowsRapidSelection() async throws {
+        let (browser, first, window) = try await shownBrowser(sidebarVisible: true)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let second = browser.newTab(selecting: false)
+        let third = browser.newTab(selecting: false)
+        let content = try #require(window.contentView)
+        let list = try #require(allSubviews(in: content).compactMap { $0 as? NSScrollView }
+            .map { topLeftFrame(of: $0, in: content) }
+            .filter { $0.maxX <= Layout.sidebarWidth }.max { $0.height < $1.height })
+        // Sample the row's left padding, away from the icon, title and buttons.
+        let sidebarRowHeight: CGFloat = 34
+        let points = (0..<3).map { index in
+            CGPoint(x: list.minX + 6, y: list.minY + sidebarRowHeight / 2 + CGFloat(index) * (sidebarRowHeight + 2))
+        }
+        func highlighted(_ tab: Lithium.Tab) -> Bool {
+            let pixels = colors(at: points, in: window)
+            let rows = browser.commandWindow.regularTabs.prefix(3)
+            guard pixels.count == 3, rows.count == 3, let index = rows.firstIndex(of: tab) else { return false }
+            return !pixels.areAlike && pixels.indices.filter { $0 != index }.map { pixels[$0] }.areAlike
+        }
+
+        for tab in [first, second, third, first] {
+            browser.select(third)
+            browser.select(second)
+            browser.select(tab)
+            #expect(await waitUntil(5) { tab.loadedWebView?.window === window && highlighted(tab) })
+        }
+    }
+
     /// Hiding the sidebar hides the traffic lights and address bar; hovering the left edge slides
     /// out the full sidebar peek with traffic lights and address bar, and moving away hides it.
     @Test func hiddenSidebarPeeksOnLeftEdgeWithLightsAndAddressBar() async throws {
@@ -343,6 +409,73 @@ struct SidebarChromeTests {
         #expect(await waitUntil(5) { addressField(in: window) == nil })
     }
 
+    /// In macOS fullscreen, AppKit attaches visible chrome child windows (`NSToolbarFullScreenWindow`)
+    /// and tooltips (`NSToolTipPanel`). Neither is a popover, so the peeked sidebar still closes once
+    /// the pointer moves away, while an open `NSPopover` still holds it open.
+    @Test func fullscreenChromeChildWindowDoesNotPinPeekOpen() async throws {
+        let (browser, _, window) = try await shownBrowser(sidebarVisible: false)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let content = try #require(window.contentView)
+
+        // Attach a visible child window simulating AppKit's fullscreen toolbar window.
+        let fullScreenChrome = FakeFullScreenToolbarWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 32),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        fullScreenChrome.isReleasedWhenClosed = false
+        window.addChildWindow(fullScreenChrome, ordered: .above)
+        defer {
+            window.removeChildWindow(fullScreenChrome)
+            fullScreenChrome.orderOut(nil)
+        }
+        #expect(fullScreenChrome.isVisible)
+        #expect(!browser.commandWindow.holdsPeek, "fullscreen chrome child window must not hold the peek")
+
+        // Hover the left edge to open the peek, then move away without clicking a tab.
+        try rest(pointerAt: CGPoint(x: 4, y: 300), in: window)
+        #expect(await waitUntil(5) { addressField(in: window) != nil })
+        try rest(pointerAt: CGPoint(x: 600, y: 300), in: window)
+        #expect(await waitUntil(5) { addressField(in: window) == nil }, "peek closes once pointer leaves despite fullscreen child window")
+
+        // A real NSPopover attached to the window still holds the peek open.
+        let popover = NSPopover()
+        let vc = NSViewController()
+        vc.view = NSView(frame: NSRect(x: 0, y: 0, width: 80, height: 80))
+        popover.contentViewController = vc
+        popover.show(relativeTo: NSRect(x: 20, y: 20, width: 10, height: 10), of: content, preferredEdge: .maxY)
+        defer { popover.close() }
+        #expect(browser.commandWindow.holdsPeek, "a real popover still holds the peek")
+        popover.close()
+        #expect(await waitUntil(2) { !browser.commandWindow.holdsPeek })
+    }
+
+    /// A `mouseMoved` event delivered with coordinates outside the tracker reports `.outside`,
+    /// so a missed `mouseExited` cannot leave the peek stuck open.
+    @Test func trackerReportsOutsideForMouseMovedPastBounds() throws {
+        var zones: [PeekZone] = []
+        let tracker = PeekTracker.TrackerView(frame: NSRect(x: 0, y: 0, width: 288, height: 820))
+        tracker.locate = PeekZone.left(of:)
+        tracker.onChange = { zones.append($0) }
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 820),
+                                     styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(tracker)
+        defer { window.orderOut(nil) }
+
+        let move = { (x: CGFloat) throws -> NSEvent in
+            try #require(NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: x, y: 400), modifierFlags: [],
+                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: 0, pressure: 0))
+        }
+        tracker.mouseMoved(with: try move(4))
+        tracker.mouseMoved(with: try move(120))
+        tracker.mouseMoved(with: try move(500))
+        #expect(zones == [.edge, .near, .outside])
+    }
+
     private func shownBrowser(sidebarVisible: Bool, url: URL = URL(string: "data:text/html,page")!) async throws -> (Browser, Lithium.Tab, NSWindow) {
         let browser = Browser()
         let first = browser.commandWindow
@@ -448,3 +581,6 @@ private extension [[Int]] {
         return allSatisfy { zip($0, first).allSatisfy { abs($0 - $1) <= 2 } }
     }
 }
+
+/// Stands in for AppKit's `NSToolbarFullScreenWindow` attached to fullscreen windows.
+private final class FakeFullScreenToolbarWindow: OffscreenWindow {}

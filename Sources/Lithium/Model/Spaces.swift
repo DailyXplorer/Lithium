@@ -125,8 +125,16 @@ extension Browser {
     /// The space's tabs in `window`'s sidebar: its folders' first, then the tabs outside folders.
     func tabList(in space: Space.ID, window: BrowserWindow.ID) -> [Tab] {
         let spaceFolders = folders(in: space)
-        guard !spaceFolders.isEmpty else { return tabs.filter { $0.isInTabList && $0.spaceID == space && $0.windowID == window } }
-        return spaceFolders.flatMap { tabList(in: space, window: window, folder: $0.id) } + tabList(in: space, window: window, folder: nil)
+        let list = tabs.filter { $0.isInTabList && $0.spaceID == space && $0.windowID == window }
+        guard !spaceFolders.isEmpty else { return list }
+        // Group once in tab order. The sidebar and keyboard navigation both use folder order,
+        // which need not match the first occurrence of each folder in the session.
+        let groups = Dictionary(grouping: list, by: \.folderID)
+        var ordered: [Tab] = []
+        ordered.reserveCapacity(list.count)
+        for folder in spaceFolders { ordered += groups[folder.id] ?? [] }
+        ordered += groups[nil] ?? []
+        return ordered
     }
 
     /// With a nil folder, the tabs outside folders.

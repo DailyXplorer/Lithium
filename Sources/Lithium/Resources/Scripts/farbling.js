@@ -399,6 +399,140 @@
       protect(child);
     } catch (_) {}
   };
+  // Shared across protected realms so each same-origin iframe avoids re-allocating closures and sets.
+  const farbled = new WeakSetCtor();
+  const disguise = (replacement, original) => {
+    defineProperty(replacement, 'name', { value: original.name });
+    defineProperty(replacement, 'length', { value: original.length });
+    disguises.add(replacement, original);
+    return replacement;
+  };
+  const patch = (proto, name, handler) => {
+    const descriptor = proto && getOwnPropertyDescriptor(proto, name);
+    if (!descriptor || typeof descriptor.value !== 'function') return null;
+    const original = descriptor.value;
+    descriptor.value = disguise(function (...args) { return handler(original, this, args); }, original);
+    defineProperty(proto, name, descriptor);
+    return original;
+  };
+  const patchGetter = (proto, name, handler) => {
+    const descriptor = proto && getOwnPropertyDescriptor(proto, name);
+    if (!descriptor || !descriptor.get) return;
+    const original = descriptor.get;
+    descriptor.get = disguise(function () { return handler(original, this); }, original);
+    defineProperty(proto, name, descriptor);
+  };
+  const patchSetter = (proto, name, handler) => {
+    const descriptor = proto && getOwnPropertyDescriptor(proto, name);
+    if (!descriptor || !descriptor.set) return;
+    const original = descriptor.set;
+    descriptor.set = disguise(function (value) { handler(original, this, value); }, original);
+    defineProperty(proto, name, descriptor);
+  };
+
+  // Same-origin frames get the same treatment the moment the page can reach them.
+  const protectFrame = (frame) => {
+    try { protect(read(iframeWindow, frame) || read(frameWindow, frame)); } catch (_) {}
+  };
+  const framesIn = (node) => {
+    try { return apply(queryAll[apply(nodeType, node, [])], node, ['iframe, frame']); } catch (_) { return null; }
+  };
+  const protectAll = (found) => {
+    const count = found === null ? 0 : read(nodeCount, found);
+    for (let i = 0; i < count; i++) protectFrame(found[i]);
+  };
+  // Runs on every DOM insertion of the page, so it does as little as it can. A subtree still
+  // out of the document isn't searched: its frames have no window yet, and frameworks build
+  // their trees that way, one insertion at a time. The insertion that puts it in searches it.
+  const protectInserted = (node) => {
+    if (node === null || typeof node !== 'object' || read(nodeType, node) !== 1) return;
+    const name = read(elementName, node);
+    if (name === 'iframe' || name === 'frame') protectFrame(node);
+    else if (read(firstElementChild, node) && read(isConnected, node) && apply(querySelector, node, ['iframe, frame']) !== null) {
+      protectAll(framesIn(node));
+    }
+  };
+  // A fragment hands its children over on insertion, so its frames are listed before. Not when it
+  // goes out of the document: as above, the insertion that puts it in searches it.
+  const framesBefore = (node, target) => node !== null && typeof node === 'object' && read(nodeType, node) === 11
+    && read(isConnected, target) ? framesIn(node) : null;
+  const protectAfter = (fragmentFrames, node) => {
+    if (fragmentFrames === null) protectInserted(node); else protectAll(fragmentFrames);
+  };
+  // Insertion methods are among the hottest DOM calls: forward `arguments`, no array or handler.
+  const hookInsertion = (proto, name, variadic) => {
+    const descriptor = proto && getOwnPropertyDescriptor(proto, name);
+    if (!descriptor || typeof descriptor.value !== 'function') return;
+    const original = descriptor.value;
+    const replacement = variadic
+      ? function () {
+          // Fragments are rare here: their frames go in an object of their own, not an array a page could set up.
+          let fragments = null, count = 0;
+          for (let i = 0; i < arguments.length; i++) {
+            const found = framesBefore(arguments[i], this);
+            if (found !== null) { if (fragments === null) fragments = { __proto__: null }; fragments[count++] = found; }
+          }
+          const result = apply(original, this, arguments);
+          for (let i = 0; i < arguments.length; i++) protectInserted(arguments[i]);
+          for (let i = 0; i < count; i++) protectAll(fragments[i]);
+          return result;
+        }
+      : function (node) {
+          const fragmentFrames = framesBefore(node, this);
+          const result = apply(original, this, arguments);
+          protectAfter(fragmentFrames, node);
+          return result;
+        };
+    descriptor.value = disguise(replacement, original);
+    defineProperty(proto, name, descriptor);
+  };
+  // Markup reaches no insertion method: its frames are looked up once it is in.
+  const mayHoldFrame = (markup) => typeof markup !== 'string' || apply(regExpExec, FRAME_TAG, [markup]) !== null;
+  const hookMarkup = (proto, name, at) => patch(proto, name, (target, self, args) => {
+    // Markup put next to the element lands in its parent.
+    const container = read(parentNode, self) || self;
+    const result = apply(target, self, args);
+    if (mayHoldFrame(args[at])) protectAll(framesIn(container));
+    return result;
+  });
+  // `frames[n]` reaches a frame without the getters above, so markup is covered where it lands.
+  const markupSetter = (proto, name, outer) => patchSetter(proto, name, (target, self, value) => {
+    const container = outer ? read(parentNode, self) : self;
+    apply(target, self, [value]);
+    if (mayHoldFrame(value)) protectAll(framesIn(container));
+  });
+  // Opening a document (writing to a loaded one does) drops its window's listeners, the marker's
+  // too. That window may be a frame's, not `win`.
+  const remark = (doc) => {
+    try {
+      const view = read(documentView, doc);
+      const realm = view ? sameOrigin(view) : null;
+      if (realm && apply(weakSetHas, seen, [realm])) {
+        apply(addEventListener, view, [MARK, answer]);
+        watchLoads(doc);
+      }
+    } catch (_) {}
+  };
+  // From its response's headers (see Privacy.trustedTypes) or a policy in its markup. A blank or
+  // `srcdoc` frame or a popup has its creator's policies.
+  const trustedTypesMode = (doc) => {
+    for (let depth = 0; doc && depth < 32; depth++) {
+      const view = read(documentView, doc);
+      const realm = view ? sameOrigin(view) : null;
+      let mode = (realm && apply(weakMapGet, trustedTypesModes, [realm])) || apply(weakMapGet, trustedTypesModes, [doc]);
+      try {
+        if (mode !== 'enforce' && hasTrustedTypesMeta(doc)) {
+          mode = 'enforce';
+          apply(weakMapSet, trustedTypesModes, [doc, mode]);
+        }
+      } catch (_) {}
+      if (mode || !realm || !apply(regExpExec, NO_RESPONSE, [`${read(documentURL, doc)}`])) return mode;
+      let creator = null;
+      try { creator = view.parent !== view ? view.parent : apply(weakMapGet, creators, [realm]) || view.opener; } catch (_) {}
+      try { doc = creator && sameOrigin(creator) ? creator.document : null; } catch (_) { doc = null; }
+    }
+    return undefined;
+  };
   const protect = (win) => {
     const realm = win ? sameOrigin(win) : null;
     if (!realm || apply(weakSetHas, seen, [realm])) return;
@@ -421,53 +555,25 @@
       } catch (_) {}
     }
 
-    const nativeToString = win.Function.prototype.toString;
-    const disguise = (replacement, original) => {
-      defineProperty(replacement, 'name', { value: original.name });
-      defineProperty(replacement, 'length', { value: original.length });
-      disguises.add(replacement, original);
-      return replacement;
-    };
-    const toString = disguise({ toString() {
+    const toStringDesc = getOwnPropertyDescriptor(win.Function.prototype, 'toString');
+    const nativeToString = toStringDesc.value;
+    toStringDesc.value = disguise(function toString() {
       const source = disguises.source(this);
       return source === undefined ? apply(nativeToString, this, []) : source;
-    } }.toString, nativeToString);
-    defineProperty(win.Function.prototype, 'toString', { ...getOwnPropertyDescriptor(win.Function.prototype, 'toString'), value: toString });
-
-    const patch = (proto, name, handler) => {
-      const descriptor = proto && getOwnPropertyDescriptor(proto, name);
-      if (!descriptor || typeof descriptor.value !== 'function') return null;
-      const original = descriptor.value;
-      const value = disguise({ [name](...args) { return handler(original, this, args); } }[name], original);
-      defineProperty(proto, name, { ...descriptor, value });
-      return original;
-    };
-
-    const patchGetter = (proto, name, handler) => {
-      const descriptor = proto && getOwnPropertyDescriptor(proto, name);
-      if (!descriptor || !descriptor.get) return;
-      const original = descriptor.get;
-      const get = disguise(getOwnPropertyDescriptor({ get [name]() { return handler(original, this); } }, name).get, original);
-      defineProperty(proto, name, { ...descriptor, get });
-    };
-
-    const patchSetter = (proto, name, handler) => {
-      const descriptor = proto && getOwnPropertyDescriptor(proto, name);
-      if (!descriptor || !descriptor.set) return;
-      const original = descriptor.set;
-      const set = disguise(getOwnPropertyDescriptor({ set [name](value) { handler(original, this, value); } }, name).set, original);
-      defineProperty(proto, name, { ...descriptor, set });
-    };
+    }, nativeToString);
+    defineProperty(win.Function.prototype, 'toString', toStringDesc);
 
     // Keeps the adopter out of every listing (see `shield`).
     try {
-      const NativeProxy = win.Proxy;
+      const proxyDesc = getOwnPropertyDescriptor(win, 'Proxy');
+      const NativeProxy = proxyDesc.value;
       patch(NativeProxy, 'revocable', (target, self, args) => apply(target, self, [args[0], shield(args[0], args[1])]));
       // A proxy of the native one, which has no `prototype` a function would add.
       const ProxyShield = new NativeProxy(NativeProxy, { __proto__: null,
         construct: (target, args, newTarget) => construct(target, [args[0], shield(args[0], args[1])], newTarget) });
       disguises.add(ProxyShield, NativeProxy);
-      defineProperty(win, 'Proxy', { ...getOwnPropertyDescriptor(win, 'Proxy'), value: ProxyShield });
+      proxyDesc.value = ProxyShield;
+      defineProperty(win, 'Proxy', proxyDesc);
       patch(win.Object, 'getOwnPropertyNames', (target, self, args) => unlisted(apply(target, self, args)));
       patch(win.Reflect, 'ownKeys', (target, self, args) => unlisted(apply(target, self, args)));
       patch(win.Object, 'getOwnPropertyDescriptors', (target, self, args) => {
@@ -528,7 +634,6 @@
     } catch (_) {}
 
     try {
-      const farbled = new WeakSetCtor();
       patch(win.AudioBuffer.prototype, 'getChannelData', (target, self, args) => {
         const samples = apply(target, self, args);
         if (!apply(weakSetHas, farbled, [samples])) {
@@ -597,70 +702,6 @@
       });
     } catch (_) {}
 
-    // Same-origin frames get the same treatment the moment the page can reach them.
-    const protectFrame = (frame) => {
-      try { protect(read(iframeWindow, frame) || read(frameWindow, frame)); } catch (_) {}
-    };
-    const framesIn = (node) => {
-      try { return apply(queryAll[apply(nodeType, node, [])], node, ['iframe, frame']); } catch (_) { return null; }
-    };
-    const protectAll = (found) => {
-      const count = found === null ? 0 : read(nodeCount, found);
-      for (let i = 0; i < count; i++) protectFrame(found[i]);
-    };
-    // Runs on every DOM insertion of the page, so it does as little as it can. A subtree still
-    // out of the document isn't searched: its frames have no window yet, and frameworks build
-    // their trees that way, one insertion at a time. The insertion that puts it in searches it.
-    const protectInserted = (node) => {
-      if (node === null || typeof node !== 'object' || read(nodeType, node) !== 1) return;
-      const name = read(elementName, node);
-      if (name === 'iframe' || name === 'frame') protectFrame(node);
-      else if (read(firstElementChild, node) && read(isConnected, node) && apply(querySelector, node, ['iframe, frame']) !== null) {
-        protectAll(framesIn(node));
-      }
-    };
-    // A fragment hands its children over on insertion, so its frames are listed before. Not when it
-    // goes out of the document: as above, the insertion that puts it in searches it.
-    const framesBefore = (node, target) => node !== null && typeof node === 'object' && read(nodeType, node) === 11
-      && read(isConnected, target) ? framesIn(node) : null;
-    const protectAfter = (fragmentFrames, node) => {
-      if (fragmentFrames === null) protectInserted(node); else protectAll(fragmentFrames);
-    };
-    // Insertion methods are among the hottest DOM calls: forward `arguments`, no array or handler.
-    const hookInsertion = (proto, name, variadic) => {
-      const descriptor = proto && getOwnPropertyDescriptor(proto, name);
-      if (!descriptor || typeof descriptor.value !== 'function') return;
-      const original = descriptor.value;
-      const replacement = variadic
-        ? { [name]() {
-            // Fragments are rare here: their frames go in an object of their own, not an array a page could set up.
-            let fragments = null, count = 0;
-            for (let i = 0; i < arguments.length; i++) {
-              const found = framesBefore(arguments[i], this);
-              if (found !== null) { if (fragments === null) fragments = { __proto__: null }; fragments[count++] = found; }
-            }
-            const result = apply(original, this, arguments);
-            for (let i = 0; i < arguments.length; i++) protectInserted(arguments[i]);
-            for (let i = 0; i < count; i++) protectAll(fragments[i]);
-            return result;
-          } }[name]
-        : { [name](node) {
-            const fragmentFrames = framesBefore(node, this);
-            const result = apply(original, this, arguments);
-            protectAfter(fragmentFrames, node);
-            return result;
-          } }[name];
-      defineProperty(proto, name, { ...descriptor, value: disguise(replacement, original) });
-    };
-    // Markup reaches no insertion method: its frames are looked up once it is in.
-    const mayHoldFrame = (markup) => typeof markup !== 'string' || apply(regExpExec, FRAME_TAG, [markup]) !== null;
-    const hookMarkup = (proto, name, at) => patch(proto, name, (target, self, args) => {
-      // Markup put next to the element lands in its parent.
-      const container = read(parentNode, self) || self;
-      const result = apply(target, self, args);
-      if (mayHoldFrame(args[at])) protectAll(framesIn(container));
-      return result;
-    });
     try {
       const frameTypes = [win.HTMLIFrameElement.prototype, win.HTMLFrameElement.prototype];
       for (let i = 0; i < frameTypes.length; i++) {
@@ -693,12 +734,6 @@
         return result;
       });
 
-      // `frames[n]` reaches a frame without the getters above, so markup is covered where it lands.
-      const markupSetter = (proto, name, outer) => patchSetter(proto, name, (target, self, value) => {
-        const container = outer ? read(parentNode, self) : self;
-        apply(target, self, [value]);
-        if (mayHoldFrame(value)) protectAll(framesIn(container));
-      });
       markupSetter(win.Element.prototype, 'innerHTML', false);
       markupSetter(win.ShadowRoot.prototype, 'innerHTML', false);
       markupSetter(win.Element.prototype, 'outerHTML', true);
@@ -706,44 +741,12 @@
       hookMarkup(win.Element.prototype, 'setHTMLUnsafe', 0);
       hookMarkup(win.ShadowRoot.prototype, 'setHTMLUnsafe', 0);
       const documentProto = hasOwn(win.Document.prototype, 'write') ? win.Document.prototype : win.HTMLDocument.prototype;
-      // Opening a document (writing to a loaded one does) drops its window's listeners, the marker's
-      // too. That window may be a frame's, not `win`.
-      const remark = (doc) => {
-        try {
-          const view = read(documentView, doc);
-          const realm = view ? sameOrigin(view) : null;
-          if (realm && apply(weakSetHas, seen, [realm])) {
-            apply(addEventListener, view, [MARK, answer]);
-            watchLoads(doc);
-          }
-        } catch (_) {}
-      };
       patch(documentProto, 'open', (target, self, args) => {
         const result = apply(target, self, args);
         // With three arguments it opens a window instead, as `open` does: a blank popup to protect.
         if (args.length > 2) opened(result, read(documentView, self)); else remark(self);
         return result;
       });
-      // From its response's headers (see Privacy.trustedTypes) or a policy in its markup. A blank or
-      // `srcdoc` frame or a popup has its creator's policies.
-      const trustedTypesMode = (doc) => {
-        for (let depth = 0; doc && depth < 32; depth++) {
-          const view = read(documentView, doc);
-          const realm = view ? sameOrigin(view) : null;
-          let mode = (realm && apply(weakMapGet, trustedTypesModes, [realm])) || apply(weakMapGet, trustedTypesModes, [doc]);
-          try {
-            if (mode !== 'enforce' && hasTrustedTypesMeta(doc)) {
-              mode = 'enforce';
-              apply(weakMapSet, trustedTypesModes, [doc, mode]);
-            }
-          } catch (_) {}
-          if (mode || !realm || !apply(regExpExec, NO_RESPONSE, [`${read(documentURL, doc)}`])) return mode;
-          let creator = null;
-          try { creator = view.parent !== view ? view.parent : apply(weakMapGet, creators, [realm]) || view.opener; } catch (_) {}
-          try { doc = creator && sameOrigin(creator) ? creator.document : null; } catch (_) { doc = null; }
-        }
-        return undefined;
-      };
       const nativeWrite = member(documentProto, 'write').value;
       const writes = ['write', 'writeln'];
       for (let i = 0; i < writes.length; i++) {
@@ -817,6 +820,8 @@
     const takeRecords = MutationObserver.prototype.takeRecords;
     const frameCount = member(globalThis, 'length').get || member(Window.prototype, 'length').get;
     watchParsing = (doc) => {
+      // Skip already-parsed blank documents so no dead observer or DOMContentLoaded listener is created.
+      if (read(readyState, doc) !== 'loading') return;
       // The frames a batch has seen. One that goes on to another page is `frameLoaded`'s, and its own copy's.
       const known = new WeakSetCtor();
       const parsed = (records) => {

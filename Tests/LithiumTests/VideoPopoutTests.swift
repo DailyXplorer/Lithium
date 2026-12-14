@@ -27,7 +27,7 @@ struct VideoPopoutTests {
         let inPage = try #require(await snapshot(of: webView))
         #expect(!isRed(inPage.colorAt(x: 160, y: 90)), "in the page, the overlay covers the video")
 
-        #expect(try await VideoPopout.run("playing", in: webView) as? Bool == true)
+        #expect(try await isPlaying(webView) == true)
         let shown = try #require(try await VideoPopout.run("show", in: webView) as? [String: Any])
         #expect(shown["width"] as? Int == 160 && shown["height"] as? Int == 90)
 
@@ -281,14 +281,68 @@ struct VideoPopoutTests {
         </body>
         """
 
+    /// Checking a tab on the way out should not force layout for paused videos or muted previews.
+    @Test func aTabSwitchMeasuresOnlyVideosThatCanPopOut() async throws {
+        let (webView, window) = try await playingPage()
+        defer { window.orderOut(nil) }
+        let ready = try await webView.callAsyncJavaScript("""
+            const player = document.querySelector('video');
+            const preview = player.cloneNode();
+            preview.muted = true;
+            document.body.prepend(preview);
+            await preview.play();
+            return preview.videoWidth > 0;
+            """, contentWorld: .page) as? Bool
+        try #require(ready == true)
+        _ = try await webView.callAsyncJavaScript("""
+            window.measurements = 0;
+            const rect = Element.prototype.getBoundingClientRect;
+            HTMLVideoElement.prototype.getBoundingClientRect = function () {
+              measurements++;
+              return rect.call(this);
+            };
+            """, contentWorld: .defaultClient)
+        #expect(try await isPlaying(webView) == true)
+        _ = try await webView.callAsyncJavaScript("document.querySelectorAll('video')[1].pause()", contentWorld: .page)
+        #expect(try await isPlaying(webView) == false)
+        let reads = try await webView.callAsyncJavaScript("return measurements", contentWorld: .defaultClient)
+        #expect(reads as? Int == 1, "just the playing video, once")
+    }
+
+    /// Once the first video qualifies, a long feed's previews shouldn't be collected into
+    /// a static list. The next check still has to see a newly inserted or removed video.
+    @Test func aTabSwitchStopsAtTheFirstEligibleVideo() async throws {
+        let (webView, window) = try await playingPage()
+        defer { window.orderOut(nil) }
+        _ = try await webView.callAsyncJavaScript("""
+            for (let i = 0; i < 80; i++) document.body.append(document.createElement('video'));
+            window.collected = 0;
+            const query = document.querySelectorAll.bind(document);
+            document.querySelectorAll = selector => {
+              const matches = query(selector);
+              if (selector === 'video') collected += matches.length;
+              return matches;
+            };
+            """, contentWorld: .defaultClient)
+        #expect(try await isPlaying(webView) == true)
+        let count = try await webView.callAsyncJavaScript("return collected", contentWorld: .defaultClient)
+        #expect(count as? Int == 0)
+        _ = try await webView.evaluateJavaScript("document.querySelector('video').remove()")
+        #expect(try await isPlaying(webView) == false)
+    }
+
     /// A muted video, or none playing, stays with its tab.
     @Test func onlyAVideoPlayingWithSoundPopsOut() async throws {
         let (webView, window) = try await playingPage()
         defer { window.orderOut(nil) }
         _ = try await webView.callAsyncJavaScript("document.querySelector('video').muted = true", contentWorld: .page)
-        #expect(try await VideoPopout.run("playing", in: webView) as? Bool == false)
+        #expect(try await isPlaying(webView) == false)
         _ = try await webView.callAsyncJavaScript("const v = document.querySelector('video'); v.muted = false; v.pause()", contentWorld: .page)
-        #expect(try await VideoPopout.run("playing", in: webView) as? Bool == false)
+        #expect(try await isPlaying(webView) == false)
+    }
+
+    private func isPlaying(_ webView: WKWebView) async throws -> Bool? {
+        try await webView.callAsyncJavaScript(VideoPopout.playingScript, contentWorld: .defaultClient) as? Bool
     }
 
     private func playingPage(_ page: String = Self.page) async throws -> (WKWebView, NSWindow) {

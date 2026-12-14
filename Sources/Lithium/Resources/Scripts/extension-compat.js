@@ -79,15 +79,63 @@
       const self = { id: api.runtime.id, name: manifest.name, shortName: manifest.short_name ?? manifest.name, version: manifest.version, enabled: true, type: 'extension', installType: 'normal', mayDisable: true };
       return { onInstalled: event(), onUninstalled: event(), onEnabled: event(), onDisabled: event(), getSelf: answer(self), getAll: answer([self]) };
     },
+    sidePanel: () => ({
+      open: answer(undefined), setOptions: answer(undefined), getOptions: answer({ enabled: false }),
+      setPanelBehavior: answer(undefined), getPanelBehavior: answer({ openPanelOnActionClick: false }),
+    }),
+    offscreen: () => ({
+      createDocument: answer(undefined), closeDocument: answer(undefined), hasDocument: answer(false),
+      Reason: { TESTING: 'TESTING', AUDIO_PLAYBACK: 'AUDIO_PLAYBACK', IFRAME_SCRIPTING: 'IFRAME_SCRIPTING', DOM_SCRAPING: 'DOM_SCRAPING', BLOBS: 'BLOBS', DOM_PARSER: 'DOM_PARSER', USER_MEDIA: 'USER_MEDIA', DISPLAY_MEDIA: 'DISPLAY_MEDIA', WEB_RTC: 'WEB_RTC', CLIPBOARD: 'CLIPBOARD', LOCAL_STORAGE: 'LOCAL_STORAGE', WORKERS: 'WORKERS', BATTERY_STATUS: 'BATTERY_STATUS', MATCH_MEDIA: 'MATCH_MEDIA', GEOLOCATION: 'GEOLOCATION' },
+    }),
+    browsingData: () => ({
+      settings: answer({ options: {}, dataToRemove: {}, dataRemovalPermitted: {} }),
+      remove: answer(undefined), removeCache: answer(undefined), removeCookies: answer(undefined),
+      removeDownloads: answer(undefined), removeFormData: answer(undefined), removeHistory: answer(undefined),
+      removeLocalStorage: answer(undefined), removePasswords: answer(undefined),
+    }),
+    fontSettings: () => ({
+      getFontList: answer([]), getFont: answer({ fontId: '', levelOfControl: 'not_controllable' }),
+      setFont: answer(undefined), clearFont: answer(undefined), onFontChanged: event(),
+      getDefaultFontSize: answer({ pixelSize: 16, levelOfControl: 'not_controllable' }),
+      getDefaultFixedFontSize: answer({ pixelSize: 13, levelOfControl: 'not_controllable' }),
+      getMinimumFontSize: answer({ pixelSize: 0, levelOfControl: 'not_controllable' }),
+    }),
+    sessions: () => ({
+      MAX_SESSION_RESULTS: 25, getRecentlyClosed: answer([]), getDevices: answer([]),
+      restore: answer(undefined), onChanged: event(),
+    }),
+    tabGroups: () => ({
+      TAB_GROUP_ID_NONE: -1,
+      Color: { GREY: 'grey', BLUE: 'blue', RED: 'red', YELLOW: 'yellow', GREEN: 'green', PINK: 'pink', PURPLE: 'purple', CYAN: 'cyan', ORANGE: 'orange' },
+      get: answer(undefined), query: answer([]), update: answer(undefined), move: answer(undefined),
+      onCreated: event(), onUpdated: event(), onMoved: event(), onRemoved: event(),
+    }),
+    power: () => ({ requestKeepAwake() {}, releaseKeepAwake() {} }),
+    tts: () => ({ speak() {}, stop() {}, pause() {}, resume() {}, isSpeaking: answer(false), getVoices: answer([]) }),
   };
 
   for (const api of new Set([globalThis.browser, globalThis.chrome])) {
     if (!api) continue;
-    const permissions = api.runtime?.getManifest?.().permissions ?? [];
+    const manifest = api.runtime?.getManifest?.() ?? {};
+    const permissions = manifest.permissions ?? [];
     for (const [name, make] of Object.entries(byPermission)) {
       if (permissions.includes(name)) fill(api, { [name]: make(api) });
     }
-    fill(api.runtime, { setUninstallURL: answer(undefined) });
+    if (manifest.omnibox) {
+      fill(api, {
+        omnibox: {
+          setDefaultSuggestion: answer(undefined),
+          onInputStarted: event(), onInputChanged: event(), onInputEntered: event(), onInputCancelled: event(), onDeleteSuggestion: event(),
+        },
+      });
+    }
+    fill(api.runtime, {
+      setUninstallURL: answer(undefined),
+      getPlatformInfo: answer({ os: 'mac', arch: 'arm64', nacl_arch: 'arm64' }),
+      getBrowserInfo: answer({ name: 'Lithium', vendor: 'Lithium', version: '1.0', buildID: '' }),
+    });
+    fill(api.action, { getUserSettings: answer({ isOnToolbar: true }) });
+    fill(api.tabs, { group: answer(-1), ungroup: answer(undefined) });
     fill(api.webNavigation, { onCreatedNavigationTarget: event() });
     fill(api.storage, { managed: { get: answer({}), getBytesInUse: answer(0), onChanged: event() } });
   }

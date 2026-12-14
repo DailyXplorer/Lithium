@@ -15,28 +15,29 @@ struct SidebarToggle: View {
 struct SidebarView: View {
     @Environment(Browser.self) private var browser
     @Environment(BrowserWindow.self) private var window
-    @Environment(\.sidebarPalette) private var palette
     @AppStorage(Preference.miniPlayer) private var showsMiniPlayer = true
     @State private var deletingFolder: TabFolder?
 
     var body: some View {
+        let playerTab = playingTab
+        let selected = window.selectedTab
         VStack(alignment: .leading, spacing: 0) {
-            SidebarNavRow(tab: window.selectedTab)
+            SidebarNavRow(tab: selected)
             VStack(alignment: .leading, spacing: 10) {
-                AddressBar(tab: window.selectedTab)
-                spaceContent
+                AddressBar(tab: selected)
+                SidebarSpace(deletingFolder: $deletingFolder)
                     .id(window.currentSpaceID)
                     .transition(.push(from: window.spaceStepsForward ? .trailing : .leading))
-                if showsMiniPlayer, let tab = playingTab, let media = browser.nowPlaying.media {
+                if let tab = playerTab, let media = browser.nowPlaying.media {
                     MiniPlayer(nowPlaying: browser.nowPlaying, tab: tab, media: media)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 VStack(spacing: 4) {
-                    SidebarToolBar(tab: window.selectedTab)
+                    SidebarToolBar(tab: selected)
                     SpaceBar()
                 }
             }
-            .animation(.snappy(duration: 0.2), value: playingTab?.id)
+            .animation(.snappy(duration: 0.2), value: playerTab?.id)
             .padding(.top, 4)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -49,22 +50,32 @@ struct SidebarView: View {
         .transformAnchorPreference(key: TabHoverAnchors.self, value: .bounds) { $0.sidebar = $1 }
     }
 
-    private var spaceContent: some View {
+    /// Keep the animation from observing playback updates in other windows or with the player off.
+    private var playingTab: Tab? {
+        guard showsMiniPlayer, browser.nowPlaying.tab?.windowID == window.id else { return nil }
+        return browser.nowPlaying.shownTab(besides: window.videoPopout.tab)
+    }
+}
+
+/// Keep the tab list independent of the address and toolbar. Only a collapsed folder
+/// needs to rebuild the list as the user switches pages.
+private struct SidebarSpace: View {
+    @Binding var deletingFolder: TabFolder?
+    @Environment(Browser.self) private var browser
+    @Environment(BrowserWindow.self) private var window
+    @Environment(\.sidebarPalette) private var palette
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PinGrid()
             Rectangle()
                 .fill(palette.ink.opacity(0.1))
                 .frame(height: 1)
                 .padding(.horizontal, 4)
-            SidebarRow(isSelected: window.selectedTabID == nil, action: { window.newTabFocusingAddress() }) {
-                Icon(.plus, size: 14)
-                    .frame(width: 16)
-                Text("New Tab")
-            }
-            .opacity(window.selectedTabID == nil ? 1 : 0.7)
-            .contextMenu { ReopenClosedTabButton() }
-            // The top of the tab list, which is there to drop on even when the list is empty.
-            .dropDestination(for: SidebarDrag.self) { drags, _ in dropTab(drags, on: .tabList(0)) }
+            NewTabRow()
+                .contextMenu { ReopenClosedTabButton() }
+                // The top of the tab list, which is there to drop on even when the list is empty.
+                .dropDestination(for: SidebarDrag.self) { drags, _ in dropTab(drags, on: .tabList(0)) }
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(window.tabListRows) { row in
@@ -113,11 +124,6 @@ struct SidebarView: View {
         }
     }
 
-    /// In the sidebar of the window that holds the playing tab.
-    private var playingTab: Tab? {
-        browser.nowPlaying.shownTab(besides: window.videoPopout.tab).flatMap { $0.windowID == window.id ? $0 : nil }
-    }
-
     private func askToDelete(_ folder: TabFolder) {
         if !browser.folderHasTabs(folder.id) {
             deleteFolder(folder, closingTabs: false)
@@ -132,6 +138,20 @@ struct SidebarView: View {
 
     private func dropTab(_ drags: [SidebarDrag], on target: Browser.TabDropTarget) -> Bool {
         withAnimation(.snappy(duration: 0.2)) { window.dropTab(drags.map(\.item), on: target) }
+    }
+}
+
+private struct NewTabRow: View {
+    @Environment(BrowserWindow.self) private var window
+
+    var body: some View {
+        let isSelected = window.selectedTabID == nil
+        SidebarRow(isSelected: isSelected, action: { window.newTabFocusingAddress() }) {
+            Icon(.plus, size: 14)
+                .frame(width: 16)
+            Text("New Tab")
+        }
+        .opacity(isSelected ? 1 : 0.7)
     }
 }
 
@@ -295,14 +315,24 @@ private struct PinTile: View {
     }
 }
 
+/// Only the old and new selections need to redraw their contents on a switch.
 private struct TabRow: View {
     let tab: Tab
+    @Environment(BrowserWindow.self) private var window
+
+    var body: some View {
+        TabRowContent(tab: tab, isSelected: window.selectedTabID == tab.id)
+    }
+}
+
+private struct TabRowContent: View {
+    let tab: Tab
+    let isSelected: Bool
     @Environment(Browser.self) private var browser
     @Environment(BrowserWindow.self) private var window
     @State private var isHovered = false
 
     var body: some View {
-        let isSelected = window.selectedTabID == tab.id
         SidebarRow(isSelected: isSelected, action: { browser.select(tab) }) {
             Group {
                 if tab.favicon == nil && tab.isLoading {

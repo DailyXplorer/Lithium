@@ -3,15 +3,15 @@
 // The video goes into the top layer (a manual popover) and fills the shrunk web view: nothing is
 // moved or reloaded, so it never stops.
 
-const store = globalThis.lithiumVideoPopout ??= { video: null, style: null, addedPopover: false };
-const mark = 'data-lithium-popout';
-
 const isPlaying = (video) => !video.paused && !video.ended && video.readyState > 2;
 const isAudible = (video) => !video.muted && video.volume > 0;
 const area = (video) => {
   const rect = video.getBoundingClientRect();
   return rect.width * rect.height;
 };
+
+const store = globalThis.lithiumVideoPopout ??= { video: null, style: null, addedPopover: false };
+const mark = 'data-lithium-popout';
 
 const best = () => {
   const rank = (video) => [isPlaying(video), isAudible(video), area(video)];
@@ -138,11 +138,6 @@ const hide = () => {
 };
 
 switch (command) {
-  // Not a muted loop or a thumbnail preview.
-  case 'playing': {
-    const video = best();
-    return !!video && isPlaying(video) && isAudible(video) && area(video) >= 200 * 112;
-  }
   case 'show': return show();
   case 'hide': hide(); return null;
   case 'state': {

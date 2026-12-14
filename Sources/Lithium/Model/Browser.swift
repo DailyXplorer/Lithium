@@ -56,6 +56,7 @@ final class Browser {
             UserDefaults.standard.set(developerTools, forKey: Preference.developerTools)
             // Quick Link windows' pages too: they are kept out of `tabs`.
             for case let webView? in (tabs + quickLinks.tabs).map(\.loadedWebView) { DeveloperTools.apply(developerTools, to: webView) }
+            extensions.setDeveloperTools(developerTools)
         }
     }
     var canShowWebInspector: Bool { developerTools && commandTab != nil }
@@ -98,10 +99,22 @@ final class Browser {
     private static let passedOnKey = UnsafeRawPointer(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
 
     /// Popovers are the window's child windows and alerts its sheets; menus and drags run the
-    /// event tracking loop until they end.
+    /// event tracking loop until they end. AppKit also attaches visible system child windows
+    /// (such as `NSToolbarFullScreenWindow` in fullscreen and `NSToolTipPanel` for tooltips)
+    /// that are not popovers and must not pin a peeked sidebar open.
     static func hasOpenUI(in window: NSWindow) -> Bool {
-        window.attachedSheet != nil || window.childWindows?.contains(where: \.isVisible) == true
+        window.attachedSheet != nil
+            || window.childWindows?.contains(where: isUserChildWindow) == true
             || RunLoop.main.currentMode == .eventTracking
+    }
+
+    /// Visible child windows that represent user-opened UI (popovers), ignoring AppKit's own
+    /// fullscreen chrome, toolbar surrogates, and tooltip panels.
+    static func isUserChildWindow(_ child: NSWindow) -> Bool {
+        guard child.isVisible else { return false }
+        if child.responds(to: Selector(("_popover"))) { return true }
+        let name = NSStringFromClass(type(of: child))
+        return !name.contains("FullScreen") && !name.contains("ToolTip") && !name.contains("Toolbar")
     }
     private var closedTabs: [ClosedTab] = []
     // Cancelled in deinit, which runs outside the main actor; both are safe to cancel from anywhere.
@@ -230,7 +243,7 @@ final class Browser {
     private func sleepIdleTabs(idleFor interval: TimeInterval, sparingPopups: Bool, among candidates: (Tab) -> Bool = { _ in true }) {
         tabs.forEach { $0.noteSound() }
         for tab in tabsThatCanSleep(idleFor: interval, sparingPopups: sparingPopups, among: candidates) {
-            tab.sleep(configuration: makeConfiguration(for: tab.url))
+            tab.sleep()
         }
     }
 
@@ -242,7 +255,8 @@ final class Browser {
     private func sleepCheck(idleFor interval: TimeInterval, sparingPopups: Bool) -> (Tab) -> Bool {
         var paired: Set<ObjectIdentifier> = []
         if sparingPopups {
-            let open = Set(tabs.map { ObjectIdentifier($0) })
+            // Most windows have no popup. Only build the index when we find an opener.
+            lazy var open = Set(tabs.map { ObjectIdentifier($0) })
             for tab in tabs {
                 guard let opener = tab.opener, open.contains(ObjectIdentifier(opener)) else { continue }
                 paired.formUnion([ObjectIdentifier(tab), ObjectIdentifier(opener)])
@@ -253,7 +267,7 @@ final class Browser {
         // tab's going idle, so `interval` alone would never spare it; an upload of files, while it runs.
         // "Sleep Other Tabs" (none) is the user's own choice.
         return { [self] tab in
-            !isShown(tab) && !isPoppedOut(tab)
+            !tab.isAsleep && !isShown(tab) && !isPoppedOut(tab)
                 && !paired.contains(ObjectIdentifier(tab)) && !(sparingPopups && agent?.holds(tab) == true)
                 && !(sparingPopups && tab.hasUnsavedInput(within: 2 * interval))
                 && tab.canSleep(idleFor: interval)
@@ -550,7 +564,7 @@ final class Browser {
             // Pausing leaves a call's microphone and camera on, and a tab in a call never sleeps
             // by itself: it would go on sending them with no window. After `markActive`, which wakes.
             for tab in tabs where tab.windowID == window.id && nowPlaying.isInCall(tab) {
-                tab.sleep(configuration: makeConfiguration(for: tab.url))
+                tab.sleep()
             }
             return
         }
@@ -1340,18 +1354,20 @@ final class Browser {
 
     /// Also the closed tabs ⇧⌘T would bring back, with their back and forward lists, and the open
     /// tabs' lists, which the session saves at quit. Quick Links' too: moved in, they become tabs.
-    func clearHistory() async {
+    @discardableResult
+    func clearHistory() async -> HistoryStore.ClearResult {
         // Before the clears below, which can take seconds: a quit meanwhile saves the session as is.
         closedTabs.removeAll()
         pages.filter { !$0.isEphemeral }.forEach { $0.forgetHistory() }
         // The file keeps the lists the last quit wrote until the session is written again, which
         // a crash or force quit may never get to. Even after a save without them: it may have failed.
         saveSession(now: true)
-        await history.clear()
+        let result = await history.clear()
         await clearIcons()
         // Again for a tab closed, or put to sleep and woken, meanwhile. The quit save above already leaves lists out.
         closedTabs.removeAll()
         pages.filter { !$0.isEphemeral }.forEach { $0.forgetHistory() }
+        return result
     }
 
     /// A private tab's host doesn't count: keeping its icon would keep an earlier visit.

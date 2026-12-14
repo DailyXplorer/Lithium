@@ -290,9 +290,10 @@ struct SpacesTests {
         let browser = makeBrowser()
         defer { reset(browser) }
         let host = "choices-\(UUID().uuidString.prefix(8).lowercased()).example"
+        let origin = "https://\(host)"
         let url = URL(string: "https://\(host)/")!
         defer {
-            browser.permissions.set(nil, for: .camera, host: host)
+            browser.permissions.set(nil, for: .camera, origin: origin)
             browser.privacy.setEnabled(true, host: host)
         }
         let home = browser.newTab(url: page("home"))
@@ -308,12 +309,12 @@ struct SpacesTests {
 
         // Allowed in the main space, the camera is asked for again in Work; denied there, it
         // stays allowed in the main space.
-        browser.permissions.answer(PermissionRequest(tabID: home.id, host: host, kinds: [.camera]), allow: true)
-        #expect(await browser.permissions.request([.camera], host: host, tabID: home.id))
-        #expect(browser.permissions.decisions(for: host, privateSession: nil, space: work.id).isEmpty)
-        browser.permissions.answer(PermissionRequest(tabID: tab.id, host: host, kinds: [.camera], space: work.id), allow: false)
-        #expect(await !browser.permissions.request([.camera], host: host, tabID: tab.id, space: work.id))
-        #expect(browser.permissions.decisions(for: host, privateSession: nil) == [.camera: .allow])
+        browser.permissions.answer(PermissionRequest(tabID: home.id, origin: origin, kinds: [.camera]), allow: true)
+        #expect(await browser.permissions.request([.camera], origin: origin, tabID: home.id))
+        #expect(browser.permissions.decisions(for: origin, privateSession: nil, space: work.id).isEmpty)
+        browser.permissions.answer(PermissionRequest(tabID: tab.id, origin: origin, kinds: [.camera], space: work.id), allow: false)
+        #expect(await !browser.permissions.request([.camera], origin: origin, tabID: tab.id, space: work.id))
+        #expect(browser.permissions.decisions(for: origin, privateSession: nil) == [.camera: .allow])
 
         // Protections and the site's font: the space's own choice wins, then the shared one.
         browser.privacy.setEnabled(true, for: url, space: work.id)
@@ -325,7 +326,7 @@ struct SpacesTests {
         #expect(!PageStyle.keepsSiteFont(host))
 
         browser.deleteSpace(work.id)
-        #expect(browser.permissions.decisions(for: host, privateSession: nil, space: work.id).isEmpty)
+        #expect(browser.permissions.decisions(for: origin, privateSession: nil, space: work.id).isEmpty)
         #expect(!browser.privacy.isEnabled(for: url, space: work.id), "back to the shared choice")
         #expect(!PageStyle.keepsSiteFont(host, space: work.id))
     }

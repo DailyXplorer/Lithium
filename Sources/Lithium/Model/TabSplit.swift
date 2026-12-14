@@ -194,6 +194,9 @@ extension Browser {
 
 extension BrowserWindow {
     var shownPartner: Tab? {
+        // isShown asks once per tab. Looking up the selection each time makes an idle
+        // sweep quadratic even in a session that never used split view.
+        guard !browser.splits.pairs.isEmpty else { return nil }
         guard let selected = selectedTab, let id = browser.split(of: selected)?.partner(of: selected.id) else { return nil }
         return browser.tabs.first { $0.id == id }
     }

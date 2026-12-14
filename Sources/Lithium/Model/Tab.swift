@@ -31,7 +31,12 @@ final class PutAwayWebView: NSObject, WKNavigationDelegate {
 final class Tab: NSObject, Identifiable {
     let id = UUID()
     var pinID: Pin.ID? {
-        didSet { if (oldValue == nil) != (pinID == nil) { pinnedChanged() } }
+        didSet {
+            if (oldValue == nil) != (pinID == nil) {
+                pinnedChanged()
+                tellExtensions(.pinned)
+            }
+        }
     }
     private(set) var unread = UnreadBadge()
     /// The icon the page declares: it wins over the icon cached for its site, which may be a day old.
@@ -65,7 +70,7 @@ final class Tab: NSObject, Identifiable {
         return webView
     }
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
-    /// Nil for a tab restored asleep at launch: made when it first needs a web view.
+    /// Sleeping tabs (including restored ones) wait until wake to allocate WebKit's controllers.
     @ObservationIgnored private var configuration: WKWebViewConfiguration?
     /// For tests.
     var hasConfiguration: Bool { configuration != nil }
@@ -111,6 +116,7 @@ final class Tab: NSObject, Identifiable {
     /// The site of the page shown, which its frames belong to. `webView.url` moves to the next
     /// address as soon as it starts loading, while the frames still are the old page's.
     @ObservationIgnored private var shownHost: String?
+    @ObservationIgnored private var shownOrigin: String?
     /// `load` names the address before WebKit starts on it: the page shown stays until the next commits.
     @ObservationIgnored private var isStartingLoad = false
 
@@ -277,6 +283,7 @@ final class Tab: NSObject, Identifiable {
         didSet {
             if let loadedWebView { applyMute(to: loadedWebView) }
             if isMuted { browser?.nowPlaying.mute(self) }
+            if isMuted != oldValue { tellExtensions(.muted) }
         }
     }
 
@@ -560,9 +567,11 @@ final class Tab: NSObject, Identifiable {
         guard ReaderMode.showsButton || hasRead, let webView = loadedWebView, !webView.isLoading else { return }
         let marks = commits
         readerRecheck?.cancel()
-        readerRecheck = Task { [weak self] in
+        // The tab can sleep and wake on a different page before the delay ends.
+        readerRecheck = Task { [weak self, weak webView] in
             try? await Task.sleep(for: .seconds(1))
-            guard let self, !Task.isCancelled, commits == marks, !webView.isLoading, browser?.isOnScreen(self) == true else { return }
+            guard let self, !Task.isCancelled, let webView, webView === loadedWebView,
+                  commits == marks, !webView.isLoading, browser?.isOnScreen(self) == true else { return }
             checkReader()
         }
     }
@@ -746,7 +755,8 @@ final class Tab: NSObject, Identifiable {
         browser?.tabs.forEach { if $0.opener === self { $0.opener = nil } }
     }
 
-    func sleep(configuration: WKWebViewConfiguration) {
+    /// Only a load switching to or from an extension already has the next page's configuration.
+    func sleep(configuration: WKWebViewConfiguration? = nil) {
         guard !isAsleep else { return }
         browser?.window(of: self).videoPopout.discard(self)
         browser?.nowPlaying.discard(self)
@@ -796,6 +806,8 @@ final class Tab: NSObject, Identifiable {
         endResubmissionSheet()
         endDialogSheet()
         observations.removeAll()
+        readerRecheck?.cancel()
+        readerRecheck = nil
         // A favicon fetch holds the tab and its web view, and can last a minute on a page that
         // names many icons: a closed tab's page would keep running until it ends.
         faviconLoad?.cancel()
@@ -845,7 +857,12 @@ final class Tab: NSObject, Identifiable {
                 MainActor.assumeIsolated { self?.progress = webView.estimatedProgress }
             },
             webView.observe(\.pageZoom, options: .initial) { [weak self] webView, _ in
-                MainActor.assumeIsolated { self?.zoom = webView.pageZoom }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let changed = self.zoom != webView.pageZoom
+                    self.zoom = webView.pageZoom
+                    if changed { self.tellExtensions(.zoomFactor) }
+                }
             },
             webView.observe(\.canGoBack) { [weak self] webView, _ in
                 MainActor.assumeIsolated { self?.canGoBack = webView.canGoBack }
@@ -858,6 +875,7 @@ final class Tab: NSObject, Identifiable {
         if let hearing = Hearing(webView, changed: { [weak self] in
             guard let self, !self.isAsleep else { return }
             self.browser?.nowPlaying.hearingChanged(self)
+            self.tellExtensions(.playingAudio)
         }) {
             observations.append(hearing)
         }
@@ -866,6 +884,15 @@ final class Tab: NSObject, Identifiable {
     private func tellExtensions(_ properties: WKWebExtension.TabChangedProperties) {
         guard !isAsleep, let browser, browser.tabs.contains(self) || browser.quickLinks.contains(self) else { return }
         browser.extensions.didChange(properties, of: self)
+    }
+
+    func extensionMenuItems() -> [NSMenuItem] {
+        browser?.extensions.menuItems(for: self) ?? []
+    }
+
+    func performExtensionCommand(for event: NSEvent) -> Bool {
+        guard !isEphemeral, !NativeInput.isAgents(event) else { return false }
+        return browser?.extensions.performCommand(for: event) ?? false
     }
 
     private func applyProtections(for url: URL, if stillWanted: (() -> Bool)? = nil) async {
@@ -1368,8 +1395,8 @@ extension Tab: WKNavigationDelegate {
     }
 
     private func askToDownload() async -> Bool {
-        guard let browser, let host = shownHost, !host.isEmpty else { return false }
-        return await browser.permissions.request([.downloads], host: host, tabID: id, privateSession: privateSession, space: siteSpace)
+        guard let browser, let origin = shownOrigin else { return false }
+        return await browser.permissions.request([.downloads], origin: origin, tabID: id, privateSession: privateSession, space: siteSpace)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -1419,8 +1446,12 @@ extension Tab: WKNavigationDelegate {
         // replaceState rewrites the entry in place, as a search box or a map does on every change:
         // no new visit. One during a load is recorded by didFinish.
         if type != 2, !webView.isLoading, let url = webView.url, url != recordedURL { recordVisit(url, title: title) }
-        // A web app's new view, through pushState or Back and Forward, is a new page to search.
-        if type == 1 || type == 3 { searchAgainIfFinding() }
+        // A web app's new view, through pushState or Back and Forward, is a new page to search
+        // and may have hidden its previous video player (e.g. leaving a YouTube watch page).
+        if type == 1 || type == 3 {
+            searchAgainIfFinding()
+            browser?.nowPlaying.sameDocumentNavigation(in: self)
+        }
     }
 
     /// The find bar's count and match belong to the page it searched.
@@ -1464,7 +1495,7 @@ extension Tab: WKNavigationDelegate {
         browser?.permissions.cancel(tabID: id)
         browser?.appLinks.cancel(tabID: id)
         browser?.passwords.pageChanged(tabID: id, host: webView.url?.host())
-        browser?.nowPlaying.discard(self)
+        browser?.nowPlaying.discard(self, retireFrames: true)
         // Only once another site shows: a load that never does keeps the page's icon.
         if let old = shownHost, old != webView.url?.host() {
             forgetLiveIcon()
@@ -1473,6 +1504,7 @@ extension Tab: WKNavigationDelegate {
             faviconData = nil
         }
         shownHost = webView.url?.host()
+        shownOrigin = webView.url.flatMap(SitePermissions.origin(for:))
         let list = webView.backForwardList
         let live = Set(list.backList + list.forwardList + [list.currentItem].compactMap { $0 })
         pdfHistory = pdfHistory.filter { live.contains($0.key) }
@@ -1601,7 +1633,7 @@ extension Tab: WKNavigationDelegate {
         answerHiddenDialog()
         guard let browser else { return }
         guard browser.isOnScreen(self) else {
-            sleep(configuration: browser.makeConfiguration(for: url))
+            sleep()
             return
         }
         if let last = lastCrashReload, Date().timeIntervalSince(last) < 10 {
@@ -1717,8 +1749,8 @@ extension Tab: WKUIDelegate {
     }
 
     private func askPermission(_ kinds: [PermissionKind], origin: WKSecurityOrigin) async -> Bool {
-        guard let browser, !origin.host.isEmpty else { return false }
-        return await browser.permissions.request(kinds, host: origin.host, tabID: id, privateSession: privateSession, space: siteSpace)
+        guard let browser, let origin = SitePermissions.origin(protocol: origin.protocol, host: origin.host, port: origin.port) else { return false }
+        return await browser.permissions.request(kinds, origin: origin, tabID: id, privateSession: privateSession, space: siteSpace)
     }
 
     func webViewDidClose(_ webView: WKWebView) {
@@ -1871,6 +1903,10 @@ extension Tab: WKWebExtensionTab {
         browser?.extensions.tabs.firstIndex(of: self) ?? NSNotFound
     }
 
+    func parentTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
+        opener ?? scriptOpener
+    }
+
     func webView(for context: WKWebExtensionContext) -> WKWebView? {
         isAsleep ? nil : webView
     }
@@ -1883,8 +1919,57 @@ extension Tab: WKWebExtensionTab {
         url
     }
 
+    func pendingURL(for context: WKWebExtensionContext) -> URL? {
+        isLoading ? url : nil
+    }
+
     func isPinned(for context: WKWebExtensionContext) -> Bool {
         pinID != nil
+    }
+
+    func setPinned(_ pinned: Bool, for context: WKWebExtensionContext) async throws {
+        guard let browser, !isEphemeral else { return }
+        if pinned, pinID == nil, url != nil {
+            browser.pin(self)
+        } else if !pinned, let pinID, let pin = browser.pins.first(where: { $0.id == pinID }) {
+            browser.unpin(pin, keepingPageIn: browser.window(of: self))
+        }
+    }
+
+    func isPlayingAudio(for context: WKWebExtensionContext) -> Bool {
+        isPlayingAudio == true
+    }
+
+    func isMuted(for context: WKWebExtensionContext) -> Bool {
+        isMuted
+    }
+
+    func setMuted(_ muted: Bool, for context: WKWebExtensionContext) async throws {
+        isMuted = muted
+    }
+
+    func size(for context: WKWebExtensionContext) -> CGSize {
+        loadedWebView?.bounds.size ?? .zero
+    }
+
+    func zoomFactor(for context: WKWebExtensionContext) -> Double {
+        zoom
+    }
+
+    func setZoomFactor(_ zoomFactor: Double, for context: WKWebExtensionContext) async throws {
+        loadedWebView?.pageZoom = zoomFactor
+    }
+
+    func isReaderModeAvailable(for context: WKWebExtensionContext) -> Bool {
+        isReaderAvailable
+    }
+
+    func isReaderModeActive(for context: WKWebExtensionContext) -> Bool {
+        isReading
+    }
+
+    func setReaderModeActive(_ active: Bool, for context: WKWebExtensionContext) async throws {
+        if active != isReading { _ = await toggleReader() }
     }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {
@@ -1893,6 +1978,23 @@ extension Tab: WKWebExtensionTab {
 
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool {
         !isLoading
+    }
+
+    func shouldGrantPermissionsOnUserGesture(for context: WKWebExtensionContext) -> Bool {
+        true
+    }
+
+    func snapshot(using configuration: WKSnapshotConfiguration, for context: WKWebExtensionContext) async throws -> NSImage? {
+        guard !isAsleep, let webView = loadedWebView else { return nil }
+        return try await webView.takeSnapshot(configuration: configuration)
+    }
+
+    func duplicate(using configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext) async throws -> (any WKWebExtensionTab)? {
+        guard let browser, !isEphemeral else { return nil }
+        guard Extensions.mayOpen(url) else { throw Extensions.RefusedAddress() }
+        let copy = browser.newTab(url: url, selecting: configuration.shouldBeActive, configuration: browser.extensions.configuration(for: url))
+        if configuration.shouldBeMuted { copy.isMuted = true }
+        return copy
     }
 
     /// Not the user's pick: their typing in the address bar goes on, and doesn't land in this page.

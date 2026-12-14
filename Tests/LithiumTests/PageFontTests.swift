@@ -17,6 +17,7 @@ struct PageFontTests {
         <p id="text">Hello</p>
         <i id="fa" class="fa fa-user"></i>
         <span id="mystery" class="mystery"></span>
+        <span id="padded" class="mystery" style="font-family: acme">&nbsp;&#x2003;&nbsp;</span>
         <span id="material" class="material">home</span>
         <div class="deep"><div class="deeper"><p id="important">Styled</p></div></div>
         <pre id="code"><span id="token">let</span></pre>
@@ -29,14 +30,15 @@ struct PageFontTests {
         """
 
     private static let probe = """
-        const late = document.createElement('i');
+        const late = document.createElement('a');
+        late.href = 'https://example.com/';
         late.id = 'late';
         late.className = 'fa fa-user';
         document.body.append(late);
         document.getElementById('restyled').className = 'fa fa-user';
         await new Promise((resolve) => setTimeout(resolve, 400));
         const first = (id) => getComputedStyle(document.getElementById(id)).fontFamily.split(',')[0].replace(/"/g, '').trim();
-        const ids = ['text', 'fa', 'mystery', 'material', 'important', 'code', 'token', 'late', 'restyled'];
+        const ids = ['text', 'fa', 'mystery', 'padded', 'material', 'important', 'code', 'token', 'late', 'restyled'];
         const fonts = Object.fromEntries(ids.map((id) => [id, first(id)]));
         const shadow = document.getElementById('host').shadowRoot;
         fonts.shadowText = getComputedStyle(shadow.querySelector('p')).fontFamily.split(',')[0].replace(/"/g, '').trim();
@@ -84,6 +86,7 @@ struct PageFontTests {
         #expect(fonts["late"] == "Font Awesome 6 Free")
         #expect(fonts["restyled"] == "Font Awesome 6 Free")
         #expect(fonts["mystery"] == "brandglyphs")
+        #expect(fonts["padded"] == "acme")
         #expect(fonts["material"] == "Material Symbols Outlined")
         #expect(fonts["code"] == "Menlo")
         #expect(fonts["token"] == "Menlo")
@@ -129,6 +132,46 @@ struct PageFontTests {
         let result = try #require(try await webView.callAsyncJavaScript(probe, contentWorld: .page) as? [String: Any])
         #expect(result["renders"] as? Int == 1)
         #expect(result["font"] as? String == "Lithium DM Sans")
+    }
+
+    /// Hovering over animated video controls must not lift the busy-page throttle on every frame.
+    @Test func movingThePointerOverBusyControlsKeepsFontChecksBounded() async throws {
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(PageStyle.fontScript)
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let loaded = PageLoad()
+        view.navigationDelegate = loaded
+        view.loadHTMLString("<style>.icon { font-family: Menlo, monospace }</style><div><span>Time</span></div>", baseURL: nil)
+        try await loaded.wait()
+        let result = try await view.callAsyncJavaScript("""
+            await new Promise(resolve => setTimeout(resolve, 200));
+            const controls = document.querySelector('div'), label = controls.firstElementChild;
+            // Deliver frames by hand so the test needs neither a visible window nor a particular refresh rate.
+            const callbacks = new Map();
+            let id = 0, reads = 0;
+            const style = getComputedStyle;
+            window.getComputedStyle = (...args) => { if (args[0] === label) reads++; return style(...args); };
+            window.requestAnimationFrame = fn => { callbacks.set(++id, fn); return id; };
+            window.cancelAnimationFrame = key => callbacks.delete(key);
+            const frame = async () => {
+              await Promise.resolve();
+              for (const [key, fn] of [...callbacks]) { callbacks.delete(key); fn(); }
+            };
+            for (let i = 0; i < 80; i++) {
+              controls.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
+              controls.className = 'step-' + i;
+              await frame();
+            }
+            const hover = reads;
+            label.className = 'icon';
+            await Promise.resolve();
+            controls.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+            await frame();
+            return [hover, style(label).fontFamily.includes('Menlo') ? 1 : 0];
+            """, contentWorld: .defaultClient) as? [Int]
+        let counts = try #require(result)
+        #expect((1..<50).contains(counts[0]))
+        #expect(counts[1] == 1, "a click still checks pending changes before the next paint")
     }
 
     /// An editor this script can't recognize (no contenteditable) rewrites its class whenever
@@ -341,6 +384,34 @@ struct PageFontTests {
         #expect(font == "Menlo", "the change still reaches the element")
         let lookups = try await webView.callAsyncJavaScript("return lookups", contentWorld: .defaultClient) as? Int
         #expect((lookups ?? .max) < 20, "looked up \(lookups ?? -1) times for 61 changes")
+    }
+
+    /// A page can ship a component and its matching stylesheet in one DOM update. Its
+    /// icons need one font check, even though both the sheet and the insertion name them.
+    @Test func newIconsAndTheirStylesheetShareOneFontCheck() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.loadHTMLString("<title>Icons</title><body>Text", baseURL: nil)
+        try await loaded.wait()
+        let result = try await webView.callAsyncJavaScript("""
+            // Start the script and deliver the markup in one task, before the first frame.
+            \(PageStyle.fontScript.source)
+            const read = window.getComputedStyle;
+            let reads = 0;
+            window.getComputedStyle = function (element, ...args) {
+              if (element.localName === 'i') reads++;
+              return read.call(this, element, ...args);
+            };
+            const style = document.createElement('style');
+            style.textContent = '.icon { font-family: "Material Symbols Outlined" }';
+            document.head.append(style);
+            document.body.insertAdjacentHTML('beforeend', '<i class="icon">home</i>'.repeat(80));
+            await new Promise(resolve => setTimeout(resolve, 400));
+            const kept = [...document.querySelectorAll('i')].filter(el => read(el).fontFamily.includes('Material Symbols')).length;
+            return [kept, reads];
+            """, contentWorld: .defaultClient)
+        #expect(result as? [Int] == [80, 80])
     }
 
     /// A sheet added later (CSS-in-JS, a lazy chunk) has only what its font rules select checked

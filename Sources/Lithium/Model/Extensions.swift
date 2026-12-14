@@ -11,6 +11,10 @@ struct InstalledExtension: Codable, Equatable, Identifiable {
     /// A newer version refused for asking more than the user agreed to: not downloaded again
     /// every day, and shown in Settings.
     var refusedVersion: String? = nil
+    /// Optional permissions and match patterns granted at runtime; re-applied at launch so the
+    /// user is not prompted again on every restart.
+    var grantedPermissions: [String]? = nil
+    var grantedMatchPatterns: [String]? = nil
 }
 
 /// Web extensions, run by `WKWebExtensionController`. Each is kept as the ZIP archive of its Chrome
@@ -23,6 +27,8 @@ final class Extensions: NSObject {
     }
     /// Loaded extensions by id; one that is turned off or failed to load has none.
     private(set) var contexts: [String: WKWebExtensionContext] = [:]
+    /// Load failures by extension id, surfaced in Settings › Extensions instead of failing silently.
+    private(set) var loadErrors: [String: String] = [:]
     /// Bumped when an extension's button changes (icon, badge, title), so the list redraws it.
     private(set) var actionsRevision = 0
 
@@ -30,6 +36,7 @@ final class Extensions: NSObject {
     @ObservationIgnored weak var browser: Browser?
     @ObservationIgnored private(set) lazy var window = ExtensionWindow(extensions: self)
     @ObservationIgnored private(set) lazy var webstoreBridge = WebstoreBridge(extensions: self)
+    @ObservationIgnored private lazy var popupDelegate = ExtensionPopupDelegate(extensions: self)
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// The last install or removal of each extension, which the next one waits for: both swap
@@ -44,6 +51,8 @@ final class Extensions: NSObject {
     @ObservationIgnored private(set) weak var activeTab: Tab?
     @ObservationIgnored private(set) var isFocused = true
     @ObservationIgnored nonisolated(unsafe) private var activeObservers: [any NSObjectProtocol] = []
+    /// Observes runtime optional permission grants and revocations per loaded extension context.
+    @ObservationIgnored nonisolated(unsafe) private var permissionObservers: [String: [any NSObjectProtocol]] = [:]
     @ObservationIgnored private(set) var nativeHosts: [String: [NativeMessaging.Host]] = [:]
     /// Where hosts are looked up; tests use their own folder.
     @ObservationIgnored var nativeHostFolders = NativeMessaging.folders
@@ -98,6 +107,7 @@ final class Extensions: NSObject {
 
     deinit {
         activeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        permissionObservers.values.flatMap { $0 }.forEach { NotificationCenter.default.removeObserver($0) }
         lockObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
     }
 
@@ -180,8 +190,9 @@ final class Extensions: NSObject {
             let webExtension = try await open(entry.id)
             // Turned off, removed or loaded by another call while it was opening.
             guard installed.first(where: { $0.id == entry.id })?.isEnabled == true, contexts[entry.id] == nil else { return }
-            try activate(webExtension, id: entry.id)
+            try activate(webExtension, entry: entry)
         } catch {
+            loadErrors[entry.id] = error.localizedDescription
             NSLog("Lithium: couldn’t load extension %@: %@", entry.id, error.localizedDescription)
         }
     }
@@ -198,11 +209,13 @@ final class Extensions: NSObject {
         return try await WKWebExtension(resourceBaseURL: files(id))
     }
 
-    private func activate(_ webExtension: WKWebExtension, id: String) throws {
+    private func activate(_ webExtension: WKWebExtension, entry: InstalledExtension) throws {
+        let id = entry.id
         let context = WKWebExtensionContext(for: webExtension)
         context.uniqueIdentifier = id
         // A fixed address keeps the extension's own storage (localStorage, IndexedDB) across launches.
         context.baseURL = URL(string: "\(Self.scheme)://\(id)/")!
+        context.isInspectable = browser?.developerTools ?? false
         // The user agreed to these when adding it.
         for permission in webExtension.requestedPermissions {
             context.setPermissionStatus(.grantedExplicitly, for: permission)
@@ -210,10 +223,77 @@ final class Extensions: NSObject {
         for pattern in webExtension.allRequestedMatchPatterns {
             context.setPermissionStatus(.grantedExplicitly, for: pattern)
         }
+        // Use the entry being installed. Looking up the old one by id would restore grants
+        // that the new installation has already dropped.
+        for raw in entry.grantedPermissions ?? [] {
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(raw))
+        }
+        for raw in entry.grantedMatchPatterns ?? [] {
+            if let pattern = try? WKWebExtension.MatchPattern(string: raw) {
+                context.setPermissionStatus(.grantedExplicitly, for: pattern)
+            }
+        }
         // A load that ended first (at launch, from the settings switch) is replaced, not left running.
         unload(id)
         try controller.load(context)
         contexts[id] = context
+        loadErrors[id] = nil
+        watchPermissions(of: context, id: id)
+    }
+
+    /// Mirrors runtime optional permission grants and revocations (`chrome.permissions.request` /
+    /// `chrome.permissions.remove`) into `installed.json` so both survive relaunches.
+    private func watchPermissions(of context: WKWebExtensionContext, id: String) {
+        let names: [Notification.Name] = [
+            WKWebExtensionContext.permissionsWereGrantedNotification,
+            WKWebExtensionContext.grantedPermissionsWereRemovedNotification,
+            WKWebExtensionContext.permissionMatchPatternsWereGrantedNotification,
+            WKWebExtensionContext.grantedPermissionMatchPatternsWereRemovedNotification,
+        ]
+        permissionObservers[id] = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: context, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncGrantedPermissions(for: id) }
+            }
+        }
+    }
+
+    private func syncGrantedPermissions(for id: String) {
+        guard let context = contexts[id], let index = installed.firstIndex(where: { $0.id == id }) else { return }
+        // A nil expiry in WebKit is represented by distantFuture. Storing only the name
+        // of a time-limited permission would silently turn it into a permanent grant.
+        let permissions = context.grantedPermissions.compactMap { $0.value >= .distantFuture ? $0.key : nil }
+        let patterns = context.grantedPermissionMatchPatterns.compactMap { $0.value >= .distantFuture ? $0.key : nil }
+        var entry = installed[index]
+        entry.grantedPermissions = Set(permissions).subtracting(context.webExtension.requestedPermissions).map(\.rawValue).sorted()
+        entry.grantedMatchPatterns = Set(patterns).subtracting(context.webExtension.allRequestedMatchPatterns).map(\.string).sorted()
+        keepOptionalGrants(in: &entry, for: context.webExtension)
+        if entry != installed[index] { installed[index] = entry }
+    }
+
+    /// An update can drop an optional capability or narrow its host list, even while disabled.
+    /// Keep a grant for one site under a wildcard without ever expanding it to the whole wildcard.
+    private func keepOptionalGrants(in entry: inout InstalledExtension, for webExtension: WKWebExtension) {
+        let permissions = webExtension.optionalPermissions
+        let patterns = webExtension.optionalPermissionMatchPatterns
+        entry.grantedPermissions = entry.grantedPermissions?.filter { permissions.contains(WKWebExtension.Permission($0)) }
+        entry.grantedMatchPatterns = entry.grantedMatchPatterns?.filter { raw in
+            guard let granted = try? WKWebExtension.MatchPattern(string: raw) else { return false }
+            return patterns.contains { $0.matches(granted) }
+        }
+        if entry.grantedPermissions?.isEmpty == true { entry.grantedPermissions = nil }
+        if entry.grantedMatchPatterns?.isEmpty == true { entry.grantedMatchPatterns = nil }
+    }
+
+    /// Updates Web Inspector availability for loaded extension contexts (background, popups, options).
+    func setDeveloperTools(_ enabled: Bool) {
+        for context in contexts.values { context.isInspectable = enabled }
+    }
+
+    /// The first load or WebKit manifest/runtime error for `id`, shown in Settings › Extensions.
+    func errorMessage(for id: String) -> String? {
+        if let error = loadErrors[id], !error.isEmpty { return error }
+        guard let context = contexts[id] else { return nil }
+        return context.errors.first?.localizedDescription ?? context.webExtension.errors.first?.localizedDescription
     }
 
     /// The package must ask for no more than the access the user `approved`.
@@ -351,10 +431,15 @@ final class Extensions: NSObject {
         try FileManager.default.moveItem(at: staging, to: files(id))
         // WebKit reads an extension's files from where it opened them, so it opens the final folder.
         let webExtension = try await open(id)
-        let isEnabled = isUpdate ? installed.first(where: { $0.id == id })?.isEnabled ?? false : true
-        if isEnabled { try activate(webExtension, id: id) }
-
-        let entry = InstalledExtension(id: id, name: webExtension.displayName ?? id, version: webExtension.version ?? "", isEnabled: isEnabled)
+        let existing = installed.first(where: { $0.id == id })
+        let isEnabled = isUpdate ? existing?.isEnabled ?? false : true
+        var entry = InstalledExtension(
+            id: id, name: webExtension.displayName ?? id, version: webExtension.version ?? "", isEnabled: isEnabled,
+            grantedPermissions: isUpdate ? existing?.grantedPermissions : nil,
+            grantedMatchPatterns: isUpdate ? existing?.grantedMatchPatterns : nil
+        )
+        if isUpdate { keepOptionalGrants(in: &entry, for: webExtension) }
+        if isEnabled { try activate(webExtension, entry: entry) }
         if let index = installed.firstIndex(where: { $0.id == id }) { installed[index] = entry } else { installed.append(entry) }
         if let saveError { throw saveError }
     }
@@ -397,7 +482,9 @@ final class Extensions: NSObject {
     }
 
     private func unload(_ id: String) {
+        permissionObservers.removeValue(forKey: id)?.forEach { NotificationCenter.default.removeObserver($0) }
         if let context = contexts.removeValue(forKey: id) { try? controller.unload(context) }
+        loadErrors[id] = nil
         nativeHosts.removeValue(forKey: id)?.forEach { $0.stop() }
         idlePorts.removeValue(forKey: id)?.forEach { $0.disconnect() }
         watchScreenLock()
@@ -405,15 +492,47 @@ final class Extensions: NSObject {
 
     // MARK: Pages
 
-    /// Extension pages (options, a tab an extension opens) load in their extension's own configuration.
+    /// Extension pages (options, a tab an extension opens) load in their extension's own configuration,
+    /// with `extension-compat.js` injected so pages using Chrome-only APIs don't crash on load.
     func configuration(for url: URL?) -> WKWebViewConfiguration? {
-        guard url?.scheme == Self.scheme, let id = url?.host() else { return nil }
-        return contexts[id]?.webViewConfiguration
+        guard url?.scheme == Self.scheme, let id = url?.host(),
+              let configuration = contexts[id]?.webViewConfiguration else { return nil }
+        configuration.userContentController.addUserScript(ExtensionCompatibility.userScript)
+        return configuration
+    }
+
+    /// Options page URL for `id`: WebKit's `optionsPageURL`, or the manifest's `options_ui.page` /
+    /// `options_page` resolved against the extension's base URL when WebKit left it nil.
+    func optionsURL(for id: String) -> URL? {
+        guard let context = contexts[id] else { return nil }
+        // A manifest can supply an absolute address. Only this extension owns its options.
+        let candidate = context.optionsPageURL ?? ExtensionCompatibility.optionsPagePath(in: files(id))
+            .flatMap { URL(string: $0, relativeTo: context.baseURL)?.absoluteURL }
+        guard let candidate, candidate.scheme == Self.scheme, candidate.host() == id, candidate.port == nil else { return nil }
+        return candidate
     }
 
     func openOptions(id: String) {
-        guard let url = contexts[id]?.optionsPageURL else { return }
+        guard let url = optionsURL(for: id) else { return }
         browser?.newTab(url: url, configuration: configuration(for: url))
+    }
+
+    // MARK: Context menus & commands
+
+    /// Context menu items declared via `chrome.contextMenus` for `tab`; skipped for private tabs.
+    func menuItems(for tab: Tab) -> [NSMenuItem] {
+        guard !tab.isEphemeral else { return [] }
+        return installed.filter(\.isEnabled).flatMap { entry in
+            contexts[entry.id]?.menuItems(for: tab) ?? []
+        }
+    }
+
+    /// Dispatches a keyboard shortcut to the first loaded extension claiming it (`chrome.commands`).
+    func performCommand(for event: NSEvent) -> Bool {
+        for entry in installed where entry.isEnabled {
+            if contexts[entry.id]?.performCommand(for: event) == true { return true }
+        }
+        return false
     }
 
     // MARK: Actions
@@ -486,13 +605,39 @@ extension Extensions: WKWebExtensionControllerDelegate {
 
     func webExtensionController(
         _ controller: WKWebExtensionController,
+        openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
+        for extensionContext: WKWebExtensionContext
+    ) async throws -> (any WKWebExtensionWindow)? {
+        guard let browser else { return nil }
+        // WebKit sees a single non-private window. Never silently open a private request
+        // in the regular profile or claim to have moved existing tabs into an empty window.
+        guard !configuration.shouldBePrivate, configuration.tabs.isEmpty else { throw CocoaError(.featureUnsupported) }
+        for url in configuration.tabURLs {
+            guard Self.mayOpen(url) else { throw RefusedAddress() }
+        }
+        let target = browser.openWindow()
+        for (index, url) in configuration.tabURLs.enumerated() {
+            browser.newTab(url: url, selecting: index == 0, configuration: self.configuration(for: url), in: target)
+        }
+        if configuration.shouldBeFocused, let nsWindow = target.nsWindow {
+            NSApp.activate()
+            nsWindow.makeKeyAndOrderFront(nil)
+        }
+        return window
+    }
+
+    func webExtensionController(
+        _ controller: WKWebExtensionController,
         openNewTabUsing configuration: WKWebExtension.TabConfiguration,
         for extensionContext: WKWebExtensionContext
     ) async throws -> (any WKWebExtensionTab)? {
         guard let browser else { return nil }
         let url = configuration.url
         guard Self.mayOpen(url) else { throw RefusedAddress() }
-        return browser.newTab(url: url, selecting: configuration.shouldBeActive, configuration: self.configuration(for: url))
+        let tab = browser.newTab(url: url, selecting: configuration.shouldBeActive, configuration: self.configuration(for: url))
+        if configuration.shouldBeMuted { tab.isMuted = true }
+        if configuration.shouldBePinned, tab.url != nil, !tab.isEphemeral { browser.pin(tab) }
+        return tab
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor extensionContext: WKWebExtensionContext) async throws {
@@ -505,6 +650,13 @@ extension Extensions: WKWebExtensionControllerDelegate {
         for context: WKWebExtensionContext
     ) async throws {
         guard let popover = action.popupPopover else { return }
+        if let popupWebView = action.popupWebView {
+            // Wire a UI delegate so `window.open` / `<a target="_blank">` inside extension popups
+            // (such as "Settings" or sign-in links) open in a browser tab instead of doing nothing.
+            popupWebView.uiDelegate = popupDelegate
+            popupDelegate.register(popupWebView, action: action)
+            DeveloperTools.apply(browser?.developerTools ?? false, to: popupWebView)
+        }
         if let anchor = Self.anchor(popupAnchor, in: browser?.commandWindow.nsWindow) {
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         } else if let content = Self.firstOnScreen([NSApp.keyWindow?.contentView, NSApp.mainWindow?.contentView, browser?.commandWindow.nsWindow?.contentView]) {
@@ -738,5 +890,37 @@ final class ExtensionWindow: NSObject, WKWebExtensionWindow {
     func focus(for context: WKWebExtensionContext) async throws {
         NSApp.activate()
         nsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Handles `window.open` / `<a target="_blank">` and `window.close()` inside extension action popups.
+/// Without a `WKUIDelegate`, links opening options or external pages from a popup do nothing.
+@MainActor
+final class ExtensionPopupDelegate: NSObject, WKUIDelegate {
+    private unowned let extensions: Extensions
+    private let actions = NSMapTable<WKWebView, WKWebExtension.Action>.weakToWeakObjects()
+
+    init(extensions: Extensions) {
+        self.extensions = extensions
+    }
+
+    func register(_ webView: WKWebView, action: WKWebExtension.Action) {
+        actions.setObject(action, forKey: webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for action: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let browser = extensions.browser, let url = action.request.url, Extensions.mayOpen(url) else { return nil }
+        browser.newTab(url: url, configuration: extensions.configuration(for: url))
+        actions.object(forKey: webView)?.closePopup()
+        return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        actions.object(forKey: webView)?.closePopup()
     }
 }

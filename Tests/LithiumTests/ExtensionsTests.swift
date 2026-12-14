@@ -573,4 +573,187 @@ struct ExtensionsTests {
         await extensions.updateIfDue()
         #expect(asked == 1, "checked less than a day ago")
     }
+
+    /// MV2 background scripts, options pages, and popups get `/lithium-compat.js` idempotently,
+    /// and a page path pointing outside the extension folder is refused before writing anything.
+    @Test func mv2ScriptsAndHtmlPagesReceiveCompatibilityScript() throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = #"""
+            {"manifest_version": 2, "name": "MV2", "version": "1.0",
+             "background": {"scripts": ["bg.js"]},
+             "options_ui": {"page": "options.html"},
+             "browser_action": {"default_popup": "popup.html"}}
+            """#
+        try Data(manifest.utf8).write(to: folder.appending(path: "manifest.json"))
+        try Data("<!doctype html><html><head><title>Opts</title></head><body></body></html>".utf8).write(to: folder.appending(path: "options.html"))
+        try Data("<!doctype html><script src=\"popup.js\"></script>".utf8).write(to: folder.appending(path: "popup.html"))
+
+        try ExtensionCompatibility.apply(to: folder)
+        let firstOptions = try text(folder.appending(path: "options.html"))
+        let firstPopup = try text(folder.appending(path: "popup.html"))
+        #expect(firstOptions.contains(#"<script src="/lithium-compat.js"></script>"#))
+        let compatPos = try #require(firstPopup.range(of: #"<script src="/lithium-compat.js"></script>"#)?.lowerBound)
+        let popupPos = try #require(firstPopup.range(of: #"<script src="popup.js"></script>"#)?.lowerBound)
+        #expect(compatPos < popupPos, "compat script is injected before the popup's own script")
+        let parsed = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: folder.appending(path: "manifest.json"))) as? [String: Any])
+        #expect((parsed["background"] as? [String: Any])?["scripts"] as? [String] == ["lithium-compat.js", "bg.js"])
+
+        // Idempotent on a second pass.
+        try ExtensionCompatibility.apply(to: folder)
+        #expect(try text(folder.appending(path: "options.html")) == firstOptions)
+        #expect(try text(folder.appending(path: "popup.html")) == firstPopup)
+
+        // Path traversal in options_page is refused.
+        let evil = self.folder()
+        defer { try? FileManager.default.removeItem(at: evil) }
+        try FileManager.default.createDirectory(at: evil, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version": 3, "name": "Bad", "version": "1.0", "options_page": "../escape.html"}"#.utf8).write(to: evil.appending(path: "manifest.json"))
+        #expect(throws: ExtensionCompatibility.OutsideFolder.self) { try ExtensionCompatibility.apply(to: evil) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: evil.path) == ["manifest.json"])
+    }
+
+    /// A broken extension records a load error surfaced in Settings › Extensions.
+    @Test func loadFailureRecordsVisibleErrorMessage() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder.appending(path: id), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: folder.appending(path: "\(id)/manifest.json"))
+        try JSONEncoder().encode([InstalledExtension(id: id, name: "Broken", version: "1.0", isEnabled: true)])
+            .write(to: folder.appending(path: "installed.json"))
+
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        extensions.start()
+        await extensions.waitUntilLoaded()
+        #expect(extensions.contexts[id] == nil)
+        #expect(extensions.errorMessage(for: id)?.isEmpty == false)
+    }
+
+    /// Optional permissions and match patterns granted at runtime persist across relaunches,
+    /// and revoking them later clears the persisted grant so they do not come back on the next launch.
+    @Test func runtimeGrantedPermissionsPersistAndRevokeAcrossRelaunches() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = #"{"manifest_version": 3, "name": "Opt", "version": "1.0", "optional_permissions": ["cookies"], "optional_host_permissions": ["https://example.com/*"]}"#
+        let pattern = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+
+        let first = Extensions(folder: folder, configuration: .nonPersistent())
+        try await first.install(archive: try archive(manifest: manifest), id: id)
+        let firstContext = try #require(first.contexts[id])
+        firstContext.setPermissionStatus(.grantedExplicitly, for: .cookies)
+        firstContext.setPermissionStatus(.grantedExplicitly, for: pattern)
+        for _ in 0..<50 where first.installed.first?.grantedPermissions != ["cookies"] || first.installed.first?.grantedMatchPatterns != ["https://example.com/*"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(first.installed.first?.grantedPermissions == ["cookies"])
+        #expect(first.installed.first?.grantedMatchPatterns == ["https://example.com/*"])
+
+        let relaunched = Extensions(folder: folder, configuration: .nonPersistent())
+        relaunched.start()
+        await relaunched.waitUntilLoaded()
+        let secondContext = try #require(relaunched.contexts[id])
+        #expect(secondContext.hasPermission(.cookies))
+        #expect(secondContext.hasAccess(to: URL(string: "https://example.com/page")!))
+
+        // Revoking after relaunch must persist too, instead of re-granting on the next startup.
+        secondContext.setPermissionStatus(.unknown, for: .cookies)
+        secondContext.setPermissionStatus(.unknown, for: pattern)
+        for _ in 0..<50 where relaunched.installed.first?.grantedPermissions != nil || relaunched.installed.first?.grantedMatchPatterns != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(relaunched.installed.first?.grantedPermissions == nil)
+        #expect(relaunched.installed.first?.grantedMatchPatterns == nil)
+
+        let afterRevoke = Extensions(folder: folder, configuration: .nonPersistent())
+        afterRevoke.start()
+        await afterRevoke.waitUntilLoaded()
+        let thirdContext = try #require(afterRevoke.contexts[id])
+        #expect(!thirdContext.hasPermission(.cookies))
+        #expect(!thirdContext.hasAccess(to: URL(string: "https://example.com/page")!))
+    }
+
+    /// Persisting a temporary grant without its expiry would make it permanent at relaunch.
+    @Test func temporaryExtensionGrantsEndWithTheSession() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = #"{"manifest_version":3,"name":"Temporary","version":"1","optional_permissions":["cookies","tabs"],"optional_host_permissions":["https://example.com/*"]}"#
+        let first = Extensions(folder: folder, configuration: .nonPersistent())
+        try await first.install(archive: try archive(manifest: manifest), id: id)
+        let context = try #require(first.contexts[id])
+        let expiry = Date().addingTimeInterval(3600)
+        let pattern = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+        context.setPermissionStatus(.grantedExplicitly, for: .cookies, expirationDate: expiry)
+        context.setPermissionStatus(.grantedExplicitly, for: pattern, expirationDate: expiry)
+        context.setPermissionStatus(.grantedExplicitly, for: .tabs)
+        for _ in 0..<50 where first.installed.first?.grantedPermissions?.contains("tabs") != true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(context.hasPermission(.cookies))
+        let second = Extensions(folder: folder, configuration: .nonPersistent())
+        second.start()
+        await second.waitUntilLoaded()
+        let restored = try #require(second.contexts[id])
+        #expect(restored.hasPermission(.tabs))
+        #expect(!restored.hasPermission(.cookies))
+        #expect(!restored.hasAccess(to: URL(string: "https://example.com/page")!))
+    }
+
+    @Test func reinstallDoesNotReviveOptionalPermissions() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = #"{"manifest_version":3,"name":"Optional","version":"1","optional_permissions":["cookies"]}"#
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        let package = try archive(manifest: manifest)
+        try await extensions.install(archive: package, id: id)
+        try #require(extensions.contexts[id]).setPermissionStatus(.grantedExplicitly, for: .cookies)
+        for _ in 0..<50 where extensions.installed.first?.grantedPermissions != ["cookies"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(extensions.installed.first?.grantedPermissions == ["cookies"])
+        try await extensions.install(archive: package, id: id)
+        let replacement = try #require(extensions.contexts[id])
+        #expect(!replacement.hasPermission(.cookies))
+        #expect(extensions.installed.first?.grantedPermissions == nil)
+    }
+
+    @Test func shimKeepsTheDoctypeAndPrecedesScriptsEvenWithAHeader() {
+        let doctype = "<!doctype html>"
+        let plain = ExtensionCompatibility.injectCompatTag(into: doctype + "<body>Options</body>")
+        #expect(plain.hasPrefix(doctype))
+        let page = doctype + "<script src='options.js'></script><header>Title</header>"
+        let prepared = ExtensionCompatibility.injectCompatTag(into: page)
+        #expect(prepared.components(separatedBy: "options.js")[0].contains(ExtensionCompatibility.script))
+        #expect(ExtensionCompatibility.injectCompatTag(into: prepared) == prepared)
+    }
+
+    @Test func updateDropsGrantsNoLongerInTheManifest() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        let manifest = #"{"manifest_version":3,"name":"Optional","version":"1","optional_permissions":["cookies","tabs"],"optional_host_permissions":["https://example.com/*"]}"#
+        try await extensions.install(archive: try archive(manifest: manifest), id: id)
+        let context = try #require(extensions.contexts[id])
+        let site = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+        context.setPermissionStatus(.grantedExplicitly, for: .cookies)
+        context.setPermissionStatus(.grantedExplicitly, for: .tabs)
+        context.setPermissionStatus(.grantedExplicitly, for: site)
+        for _ in 0..<50 where extensions.installed.first?.grantedMatchPatterns == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(extensions.installed.first?.grantedPermissions == ["cookies", "tabs"])
+        await extensions.setEnabled(false, id: id)
+        let updated = try archive(manifest: #"{"manifest_version":3,"name":"Optional","version":"2","optional_permissions":["tabs"]}"#)
+        extensions.latestVersions = { _ in [self.id: "2"] }
+        extensions.downloadArchive = { _ in updated }
+        await extensions.updateIfDue()
+        try #require(extensions.installed.first?.version == "2")
+        #expect(extensions.installed.first?.grantedPermissions == ["tabs"])
+        #expect(extensions.installed.first?.grantedMatchPatterns == nil)
+        await extensions.setEnabled(true, id: id)
+        let next = try #require(extensions.contexts[id])
+        #expect(next.hasPermission(.tabs))
+        #expect(!next.hasPermission(.cookies))
+        #expect(!next.hasAccess(to: URL(string: "https://example.com/")!))
+    }
 }

@@ -27,8 +27,21 @@
   const PRIVATE_USE = /[\uE000-\uF8FF]|[\u{F0000}-\u{10FFFD}]/u;
   const UNRENDERED = new Set(['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'br', 'wbr', 'svg', 'math']);
   // Inside an editor the rule alone decides: code keeps its font, icon fonts don't.
+  // Attribute walks avoid CSS selector parsing and style-dirty checks on every element.
   const EDITABLE = '[contenteditable]:not([contenteditable="false" i])';
-  const inEditor = (node) => Boolean((node.host ?? node).closest?.(EDITABLE));
+  const isEditableSelf = (element) => {
+    const value = element.getAttribute('contenteditable');
+    return value !== null && value.toLowerCase() !== 'false';
+  };
+  const inEditor = (node) => {
+    // A shadow root's host is an element, but a link's host is a string.
+    let el = node.nodeType === Node.ELEMENT_NODE ? node : node.host ?? node.parentElement;
+    while (el) {
+      if (isEditableSelf(el)) return true;
+      el = el.parentElement;
+    }
+    return false;
+  };
 
   let bundled = false;
   const addBundled = (base64) => {
@@ -71,7 +84,8 @@
     if (isSpecialStack(getComputedStyle(element).fontFamily)) return true;
     if (element.firstElementChild || NO_GLYPHS.has(element.localName)) return false;
     const text = element.textContent;
-    if (text.trim().length > 2) return false;
+    // Icon buttons often pad a single glyph with non-breaking or em spaces.
+    if (text.length > 2 && text.trim().length > 2) return false;
     return PRIVATE_USE.test(text)
       || PRIVATE_USE.test(getComputedStyle(element, '::before').content)
       || PRIVATE_USE.test(getComputedStyle(element, '::after').content);
@@ -82,13 +96,20 @@
   let running = true;
   const probed = [];
   let observer;
+  let firstScan = true;
 
   // A shadow tree's rule can't see attributes outside it, so its top elements are probed.
   const probe = (root) => {
-    for (const element of root.nodeType === Node.ELEMENT_NODE ? [root] : root.children) {
-      if (element.matches(EDITABLE)) continue;
-      element.setAttribute(PROBE, '');
-      probed.push(element);
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (isEditableSelf(root)) return;
+      root.setAttribute(PROBE, '');
+      probed.push(root);
+      return;
+    }
+    for (let el = root.firstElementChild; el; el = el.nextElementSibling) {
+      if (isEditableSelf(el)) continue;
+      el.setAttribute(PROBE, '');
+      probed.push(el);
     }
   };
 
@@ -96,9 +117,8 @@
     if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
   };
 
-  const visit = (element, seen) => {
-    if (seen.has(element) || UNRENDERED.has(element.localName) || element.matches(EDITABLE)) return false;
-    seen.add(element);
+  const visit = (element) => {
+    if (UNRENDERED.has(element.localName) || isEditableSelf(element)) return false;
     const keep = keepsOwnFont(element);
     if (keep !== element.hasAttribute(KEEP)) element.toggleAttribute(KEEP, keep);
     if (keep) return false;
@@ -106,18 +126,26 @@
     if (shadow) {
       adopt(shadow);
       if (!shadowRoots.has(shadow)) { shadowRoots.add(shadow); observer.observe(shadow, OPTIONS); }
-      probe(shadow);
-      scan(shadow, seen);
+      if (!sheet.disabled) probe(shadow);
+      scan(shadow);
     }
     return true;
   };
 
-  const scan = (root, seen) => {
-    if (root.nodeType === Node.ELEMENT_NODE && !visit(root, seen)) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-      acceptNode: (element) => (visit(element, seen) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
-    });
-    while (walker.nextNode());
+  // Iterative child/sibling walk avoids TreeWalker's per-node DOM-to-JS callback overhead.
+  const scan = (root) => {
+    const stack = [];
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (!visit(root)) return;
+      if (root.firstElementChild) stack.push(root.firstElementChild);
+    } else if (root.firstElementChild) {
+      stack.push(root.firstElementChild);
+    }
+    while (stack.length) {
+      for (let el = stack.pop(); el; el = el.nextElementSibling) {
+        if (visit(el) && el.firstElementChild) stack.push(el.firstElementChild);
+      }
+    }
   };
 
   const pending = new Set();
@@ -145,7 +173,7 @@
   };
 
   // A page that changes all the time is checked at most every THROTTLE ms: past BUSY bursts in two
-  // seconds without user input, until the next input or SILENCE ms without change. A burst count
+  // seconds without interaction, until the next interaction or SILENCE ms without change. A burst count
   // can't lift it, as the throttle itself lowers the count. Changes accumulate meanwhile.
   const BUSY = 30;
   const SILENCE = 4000;
@@ -169,7 +197,10 @@
     if (++bursts > BUSY) throttled = true;
   };
   for (const type of ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart']) {
-    addEventListener(type, () => {
+    addEventListener(type, (event) => {
+      // Hovering over animated video controls would restart font checks on every frame.
+      // Dragging, clicking, typing and scrolling still flush pending changes before paint.
+      if (type === 'pointermove' && !event.buttons) return;
       bursts = 0;
       windowStart = performance.now();
       throttled = false;
@@ -187,6 +218,13 @@
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     lastFlush = performance.now();
+    // The first pass sees the whole document. Observing the parser before it would
+    // retain a record per insertion and check new icons twice via their stylesheets.
+    if (firstScan) {
+      firstScan = false;
+      observer.observe(document, OPTIONS);
+      if (document.documentElement) pending.add(document.documentElement);
+    }
     // The reader shows its own document in its own font.
     if (window.__lithiumReader) {
       changed.clear();
@@ -220,13 +258,21 @@
       return !inEditor(root);
     });
     pending.clear();
-    const seen = new Set();
+    if (!roots.length) return;
+    // Scanning the whole document (initial load): disabling the shared sheet avoids mutating
+    // attributes on <html> and skips [PROBE] attribute matching across the entire DOM tree.
+    const wholeDoc = roots.length === 1 && roots[0] === document.documentElement;
+    if (wholeDoc) sheet.disabled = true;
     try {
-      roots.forEach(probe);
-      for (const root of roots) scan(root, seen);
+      if (!wholeDoc) roots.forEach(probe);
+      for (const root of roots) scan(root);
     } finally {
-      for (const element of probed) element.removeAttribute(PROBE);
-      probed.length = 0;
+      if (wholeDoc) {
+        sheet.disabled = false;
+      } else {
+        for (const element of probed) element.removeAttribute(PROBE);
+        probed.length = 0;
+      }
     }
   };
 
@@ -394,9 +440,8 @@
   });
 
   adopt(document);
-  observer.observe(document, OPTIONS);
   document.addEventListener('load', (event) => {
-    if (event.target.localName === 'link') queueSheet(event.target);
+    if (!firstScan && event.target.localName === 'link') queueSheet(event.target);
   }, true);
   // Custom elements defined late attach shadow roots that no mutation reports.
   const findLateShadowRoots = (root) => {
@@ -410,8 +455,8 @@
       else queue(element);
     }
   };
-  addEventListener('load', () => findLateShadowRoots(document));
-  queue(document.documentElement);
+  addEventListener('load', () => { if (running && !firstScan) findLateShadowRoots(document); });
+  schedule();
 
   window.__lithiumFont = {
     use(family, base64) {
@@ -420,8 +465,8 @@
       if (running) return;
       running = true;
       shadowRoots = new WeakSet();
-      observer.observe(document, OPTIONS);
-      queue(document.documentElement);
+      firstScan = true;
+      schedule();
     },
     // Marks stay; the next start checks them all again.
     stop() {

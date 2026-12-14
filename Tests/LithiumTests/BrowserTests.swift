@@ -9,8 +9,7 @@ import WebKit
 @testable import Lithium
 
 /// A whole Browser: its tabs, their web processes and its background loops. It keeps its data
-/// in the home folder, so this suite only runs in a throwaway one:
-/// `CFFIXED_USER_HOME=$(mktemp -d) swift test --filter BrowserTests`.
+/// in the home folder, so this suite only runs in a throwaway one. Use `./scripts/test --filter BrowserTests`.
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
 struct BrowserTests {
@@ -130,6 +129,38 @@ struct BrowserTests {
         #expect(find.isVisible && find.linkTab === kept)
     }
 
+    /// Count only the load handler's measurements. A resize may run its own check before or after it.
+    @Test(arguments: [32, 33])
+    func clipMeasuresWidthOnceAtLoad(overflow: Int) async throws {
+        let configuration = WKWebViewConfiguration()
+        let controller = configuration.userContentController
+        controller.addUserScript(WKUserScript(source: """
+            addEventListener('load', () => {
+              const width = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth').get;
+              window.reads = 0;
+              Object.defineProperty(document.scrollingElement, 'clientWidth', {
+                configurable: true, get() { window.reads++; return width.call(this); }
+              });
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        PageStyle.scripts(for: URL(string: "http://127.0.0.1/")!).forEach(controller.addUserScript)
+        controller.addUserScript(WKUserScript(source: """
+            addEventListener('load', () => { delete document.scrollingElement.clientWidth; });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800), configuration: configuration)
+        let loaded = PageLoad()
+        view.navigationDelegate = loaded
+        view.loadHTMLString("""
+            <!doctype html><body style="margin:0"><div style="width:calc(100vw + \(overflow)px)">wide</div>
+            """, baseURL: nil)
+        try await loaded.wait()
+        let reads = try await view.callAsyncJavaScript("return window.reads", contentWorld: .defaultClient)
+        let state = try await view.evaluateJavaScript("getComputedStyle(document.body).overflowX")
+        #expect(reads as? Int == 1)
+        #expect(state as? String == (overflow == 32 ? "clip" : "visible"))
+    }
+
     /// A wide page clips sideways overflow; a split pane's width or zooming in leaves it scrollable,
     /// so a fixed-width layout's right side can still be reached. So does a layout wider than the
     /// view: only overflow about a scrollbar wide is clipped.
@@ -150,12 +181,14 @@ struct BrowserTests {
         #expect(await waitUntil(30) { tab.title == "Wide" && !tab.isLoading && layout.title == "Layout" && !layout.isLoading })
         let overflow = { (tab: Tab, expected: String) in
             await self.pollValue(10) {
-                let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.documentElement).overflowX") as? String
+                let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.body).overflowX") as? String
                 return value == expected ? value : nil
             } != nil
         }
         #expect(await overflow(layout, "visible"))
         #expect(await overflow(tab, "clip"))
+        // `html` stays `visible` so `body`'s own overflow still propagates to the viewport.
+        #expect(try await tab.webView.evaluateJavaScript("getComputedStyle(document.documentElement).overflowX") as? String == "visible")
         tab.webView.pageZoom = 1.5
         #expect(await overflow(tab, "visible"))
         tab.webView.pageZoom = 1
@@ -179,7 +212,7 @@ struct BrowserTests {
         #expect(await waitUntil(30) { tab.title == "Narrow" && !tab.isLoading })
         let overflow = { (expected: String) in
             await self.pollValue(10) {
-                let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.documentElement).overflowX") as? String
+                let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.body).overflowX") as? String
                 return value == expected ? value : nil
             } != nil
         }
@@ -516,8 +549,8 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
-        defer { browser.permissions.set(nil, for: .downloads, host: host) }
+        let origin = try #require(SitePermissions.origin(for: base))
+        defer { browser.permissions.set(nil, for: .downloads, origin: origin) }
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base)
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
@@ -525,11 +558,26 @@ struct BrowserTests {
         let asked = browser.permissions.pending.filter { $0.tabID == page.id }
         #expect(asked.count == 1)
         let request = try #require(asked.first)
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         #expect(Downloads.shared.items.count == before)
 
         browser.permissions.answer(request, allow: true)
         #expect(await waitUntil(30) { Downloads.shared.items.count == before + 2 })
+
+        // A second service on the same host but a different port must still ask before downloading.
+        let (otherListener, otherBase) = try await LocalHTTP.serve([
+            "/": ("Content-Type: text/html", #"<iframe src="/file"></iframe>"#),
+            "/file": ("Content-Type: application/octet-stream", "Lithium"),
+        ])
+        defer { otherListener.cancel() }
+        let otherOrigin = try #require(SitePermissions.origin(for: otherBase))
+        #expect(otherOrigin != origin)
+        let otherPage = browser.newTab(url: otherBase)
+        defer { browser.close(otherPage) }
+        #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == otherPage.id } })
+        let otherRequest = try #require(browser.permissions.pending.first { $0.tabID == otherPage.id })
+        #expect(otherRequest.kinds == [.downloads] && otherRequest.origin == otherOrigin)
+        browser.permissions.dismiss(otherRequest)
 
         browser.newTab(url: base.appending(path: "file"))
         #expect(await waitUntil(30) { Downloads.shared.items.count == before + 3 })
@@ -638,13 +686,13 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base)
         defer { browser.close(page) }
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
         let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         #expect(Downloads.shared.items.count == before)
 
         browser.permissions.dismiss(request)
@@ -664,19 +712,19 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         for path in ["sends", "clicks"] {
             let page = browser.newTab(url: base.appending(path: path))
             defer { browser.close(page) }
             #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } }, "\(path)")
             let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-            #expect(request.kinds == [.downloads] && request.host == host)
+            #expect(request.kinds == [.downloads] && request.origin == origin)
             browser.permissions.dismiss(request)
         }
         try await Task.sleep(for: .seconds(1))
         #expect(Downloads.shared.items.count == before)
-        #expect(browser.permissions.decisions[host]?[.downloads] == nil, "nothing is remembered")
+        #expect(browser.permissions.decisions[origin]?[.downloads] == nil, "nothing is remembered")
     }
 
     /// A page reloading itself into a file (`history.go(0)` comes as a Reload, as the user's would)
@@ -688,13 +736,13 @@ struct BrowserTests {
         ])
         defer { listener.cancel() }
         let browser = Browser()
-        let host = try #require(base.host())
+        let origin = try #require(SitePermissions.origin(for: base))
         let before = Downloads.shared.items.count
         let page = browser.newTab(url: base.appending(path: "reloads"))
         defer { browser.close(page) }
         #expect(await waitUntil(30) { browser.permissions.pending.contains { $0.tabID == page.id } })
         let request = try #require(browser.permissions.pending.first { $0.tabID == page.id })
-        #expect(request.kinds == [.downloads] && request.host == host)
+        #expect(request.kinds == [.downloads] && request.origin == origin)
         browser.permissions.dismiss(request)
         try await Task.sleep(for: .seconds(1))
         #expect(Downloads.shared.items.count == before)
@@ -716,10 +764,10 @@ struct BrowserTests {
         let session = try #require(tab.privateSession)
         // Asked by the page shown: its commit would cancel a prompt asked before.
         #expect(await waitUntil(10) { tab.loadedWebView?.isLoading == false })
-        let host = "private-\(UUID().uuidString.lowercased()).example"
+        let origin = "https://private-\(UUID().uuidString.lowercased()).example"
         let permissions = browser.permissions
         func ask(_ privateSession: ObjectIdentifier?, tabID: Tab.ID) -> Task<Bool, Never> {
-            Task { await permissions.request([.camera], host: host, tabID: tabID, privateSession: privateSession) }
+            Task { await permissions.request([.camera], origin: origin, tabID: tabID, privateSession: privateSession) }
         }
         func prompt(for tabID: Tab.ID) async -> PermissionRequest? {
             _ = await waitUntil(10) { permissions.pending.contains { $0.tabID == tabID } }
@@ -729,9 +777,9 @@ struct BrowserTests {
         let first = ask(session, tabID: tab.id)
         permissions.answer(try #require(await prompt(for: tab.id)), allow: true)
         #expect(await first.value)
-        #expect(permissions.decisions[host] == nil)
+        #expect(permissions.decisions[origin] == nil)
         let saved = UserDefaults.standard.dictionary(forKey: "sitePermissions") ?? [:]
-        #expect(saved[host] == nil, "nothing written to disk")
+        #expect(saved[origin] == nil, "nothing written to disk")
         #expect(await ask(session, tabID: tab.id).value, "remembered in the session")
 
         let normalTab = UUID()
@@ -768,12 +816,13 @@ struct BrowserTests {
         #expect(!PageStyle.keepsSiteFont(host))
         #expect(!PageStyle.siteFontDomains.contains(host), "nothing written to disk")
 
-        let request = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id, privateSession: session) }
+        let origin = "https://\(host)"
+        let request = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id, privateSession: session) }
         #expect(await waitUntil(10) { browser.permissions.pending.contains { $0.tabID == tab.id } })
         browser.permissions.answer(try #require(browser.permissions.pending.first { $0.tabID == tab.id }), allow: true)
         #expect(await request.value)
-        #expect(browser.permissions.decisions(for: host, privateSession: session) == [.camera: .allow])
-        #expect(browser.permissions.decisions(for: host, privateSession: nil).isEmpty)
+        #expect(browser.permissions.decisions(for: origin, privateSession: session) == [.camera: .allow])
+        #expect(browser.permissions.decisions(for: origin, privateSession: nil).isEmpty)
 
         browser.close(tab)
         #expect(privacy.isEnabled(for: url, privateSession: session), "forgotten with its last tab")
@@ -1897,7 +1946,7 @@ struct BrowserTests {
 
     private func sidewaysOverflow(_ tab: Tab, _ expected: String) async -> Bool {
         await pollValue(10) {
-            let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.documentElement).overflowX") as? String
+            let value = try? await tab.webView.evaluateJavaScript("getComputedStyle(document.body).overflowX") as? String
             return value == expected ? value : nil
         } != nil
     }

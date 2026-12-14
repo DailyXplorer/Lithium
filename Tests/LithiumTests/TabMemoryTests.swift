@@ -5,7 +5,7 @@ import WebKit
 @testable import Lithium
 
 /// What a tab holds once it is closed or asleep. A whole Browser, so only in a throwaway home:
-/// `CFFIXED_USER_HOME=$(mktemp -d) swift test --filter TabMemoryTests`.
+/// `./scripts/test --filter TabMemoryTests`.
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
 struct TabMemoryTests {
@@ -55,6 +55,61 @@ struct TabMemoryTests {
         #expect(await waitUntil(10) { weakWebView == nil }, "its web view is freed")
     }
 
+    /// A pushState schedules a Reader check a second later. The pending check must let
+    /// go when the tab sleeps, even if its address changes just before sleep.
+    @Test func sleepingTabReleasesPageBeforeReaderRecheck() async throws {
+        let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<title>Page</title>page")])
+        defer { listener.cancel() }
+        let browser = Browser()
+        let tab = browser.newTab(url: base)
+        defer { browser.close(tab) }
+        try #require(await waitUntil(30) { loaded(tab) && tab.title == "Page" })
+        weak var page: WKWebView?
+        page = tab.loadedWebView
+        _ = try await tab.loadedWebView?.evaluateJavaScript("history.pushState(null, '', '/article')")
+        try #require(await waitUntil(5) { tab.url?.path == "/article" })
+        tab.sleep()
+        #expect(await waitUntil(0.5) { page == nil })
+        #expect(tab.loadedWebView == nil)
+    }
+
+    /// A page busy on its own request can't answer the departing tab's video check.
+    /// The check must let the web view go even while WebKit is waiting for the server.
+    @Test func sleepingTabReleasesPageWhileVideoCheckIsWaiting() async throws {
+        let started = Flag()
+        let (slow, endpoint) = try await LocalHTTP.serve(
+            ["/": ("Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", Data())],
+            delay: 14, requested: { _ in started.set() }
+        )
+        defer { slow.cancel() }
+        let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<title>Page</title>page")])
+        defer { listener.cancel() }
+        let browser = Browser()
+        let tab = browser.newTab(url: base)
+        let other = browser.newTab(url: URL(string: "data:text/html,second")!, selecting: false)
+        defer { browser.tabs.forEach(browser.close) }
+        try #require(await waitUntil(30) { loaded(tab) && loaded(other) })
+        // Let the reader's initial idle check finish before delaying script execution.
+        try await Task.sleep(for: .milliseconds(1200))
+        weak var page: WKWebView?
+        page = tab.loadedWebView
+        // Block only the loopback page's script thread, without spinning or blocking the test.
+        _ = try await tab.loadedWebView?.evaluateJavaScript("""
+            setTimeout(() => {
+                const request = new XMLHttpRequest();
+                request.open("GET", "\(endpoint.absoluteString)", false);
+                request.send();
+            }, 1)
+            """)
+        try #require(await waitUntil(5) { started.isSet })
+        browser.select(other)
+        // Give the queued video check a chance to start before the page goes away.
+        try await Task.sleep(for: .milliseconds(100))
+        tab.sleep()
+        #expect(await waitUntil(2) { page == nil })
+        #expect(tab.loadedWebView == nil)
+    }
+
     @Test func sleepingTabDropsItsWebView() async throws {
         let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<title>Page</title>page")])
         defer { listener.cancel() }
@@ -68,11 +123,63 @@ struct TabMemoryTests {
             weakWebView = tab.webView
             process = pid(tab)
             browser.newTab(url: URL(string: "data:text/html,other")!)
-            tab.sleep(configuration: browser.makeConfiguration(for: tab.url))
+            tab.sleep()
         }
         #expect(tab.isAsleep)
         #expect(await waitUntil(10) { weakWebView == nil }, "the sleeping tab's web view is freed")
         #expect(await waitUntil(10) { !isRunning(process) }, "its page's process exits")
+    }
+
+    /// The video check queued by leaving a tab may run after memory pressure puts it to sleep.
+    @Test(arguments: [false, true])
+    func switchingJustBeforeSleepLeavesNoReplacementPage(isPrivate: Bool) async throws {
+        let browser = Browser()
+        let store: WKWebsiteDataStore? = isPrivate ? .nonPersistent() : nil
+        let tab = browser.newTab(url: URL(string: "data:text/html,<title>First</title>page")!, privateStore: store)
+        defer { browser.close(tab) }
+        try #require(await waitUntil(60) { loaded(tab) })
+        let other = browser.newTab(url: URL(string: "data:text/html,second")!)
+        defer { browser.close(other) }
+        browser.relieveMemoryPressure(critical: true)
+        try #require(tab.isAsleep)
+        try #require(await waitUntil(60) { loaded(other) })
+        #expect(tab.loadedWebView == nil)
+        #expect(!tab.hasConfiguration)
+
+        browser.select(tab)
+        #expect(await waitUntil(30) { loaded(tab) && tab.webView.title == "First" })
+        let configuration = try #require(tab.loadedWebView?.configuration)
+        if let store {
+            #expect(configuration.websiteDataStore === store)
+            #expect(configuration.webExtensionController == nil)
+        } else {
+            #expect(configuration.webExtensionController === browser.extensions.controller)
+        }
+    }
+
+    /// Apps may reuse one request for every chunk of a file. A finished upload should no
+    /// longer inspect the request when it is opened again for an unrelated operation.
+    @Test func completedUploadsStopWatchingTheRequest() async throws {
+        let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<title>Page</title>page")])
+        defer { listener.cancel() }
+        let browser = Browser()
+        let tab = browser.newTab(url: base)
+        defer { browser.close(tab) }
+        try #require(await waitUntil(60) { loaded(tab) })
+        let reads = try await tab.webView.callAsyncJavaScript("""
+            const xhr = new XMLHttpRequest();
+            for (let i = 0; i < 20; i++) {
+              xhr.open('POST', '/');
+              xhr.send(new Blob(['part']));
+              xhr.abort();
+            }
+            let reads = 0;
+            const state = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'readyState').get;
+            Object.defineProperty(xhr, 'readyState', { get() { reads++; return state.call(this); } });
+            xhr.open('GET', '/');
+            return reads;
+            """, contentWorld: .page)
+        #expect(reads as? Int == 0)
     }
 
     /// A prompt left unanswered holds the page's delegate call and its web view: sleep answers it
@@ -85,15 +192,16 @@ struct TabMemoryTests {
         let other = browser.newTab(url: URL(string: "data:text/html,other")!)
         defer { browser.close(other) }
         let host = "camera.example"
-        defer { browser.permissions.set(nil, for: .camera, host: host) }
+        let origin = "https://\(host)"
+        defer { browser.permissions.set(nil, for: .camera, origin: origin) }
         browser.appLinks.appOpening = { _ in URL(fileURLWithPath: "/Applications/Example.app") }
-        let asked = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id) }
+        let asked = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id) }
         let linked = Task { await browser.appLinks.open(URL(string: "example-app:join")!, from: host, tabID: tab.id, isPrivate: false) }
         #expect(await waitUntil(10) {
             browser.permissions.pending.contains { $0.tabID == tab.id } && browser.appLinks.pending.contains { $0.tabID == tab.id }
         })
 
-        tab.sleep(configuration: browser.makeConfiguration(for: tab.url))
+        tab.sleep()
         #expect(tab.isAsleep)
         #expect(await asked.value == false)
         await linked.value
@@ -112,7 +220,7 @@ struct TabMemoryTests {
         #expect(await waitUntil(60) { loaded(tab) })
         let other = browser.newTab(url: URL(string: "data:text/html,other")!)
         defer { browser.close(other) }
-        tab.sleep(configuration: browser.makeConfiguration(for: tab.url))
+        tab.sleep()
         #expect(tab.isAsleep)
 
         browser.navigate(tab, .reload)
@@ -167,6 +275,7 @@ struct TabMemoryTests {
 
         browser.relieveMemoryPressure(critical: true)
         #expect(background.allSatisfy { $0.isAsleep })
+        #expect(background.allSatisfy { !$0.hasConfiguration && $0.loadedWebView == nil })
         #expect(!selected.isAsleep)
         #expect(await waitUntil(10) { !processes.contains(where: isRunning) }, "the slept tabs' processes exit")
 

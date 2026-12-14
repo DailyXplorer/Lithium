@@ -72,9 +72,42 @@ struct HistoryStoreTests {
         let first = store.visits(matching: "", limit: 2)
         #expect(first.map(\.title) == ["Swift", "Page 4"])
         let last = try #require(first.last)
-        #expect(store.visits(matching: "", before: last.id, limit: 2).map(\.title) == ["Page 3", "Page 2"])
-        #expect(await store.visitsInBackground(matching: "example", before: last.id, limit: 10)?.map(\.title) == ["Page 3", "Page 2", "Page 1", "Page 0"])
-        #expect(store.visits(matching: "swift", before: last.id).isEmpty)
+        let cursor = HistoryStore.PageCursor(last)
+        #expect(store.visits(matching: "", before: cursor, limit: 2).map(\.title) == ["Page 3", "Page 2"])
+        #expect(await store.visitsInBackground(matching: "example", before: cursor, limit: 10)?.map(\.title) == ["Page 3", "Page 2", "Page 1", "Page 0"])
+        #expect(store.visits(matching: "swift", before: cursor).isEmpty)
+    }
+
+    /// Visits sharing the same timestamp across a page boundary are never skipped, and deleting
+    /// the anchor visit before asking for the next page still returns the older visits.
+    @Test func paginationKeepsEqualTimestampsAndSurvivesDeletedAnchor() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID()).sqlite")
+        let store = HistoryStore(fileURL: file)
+        var helper: OpaquePointer?
+        try #require(sqlite3_open(file.path, &helper) == SQLITE_OK)
+        defer { sqlite3_close(helper) }
+        try #require(sqlite3_exec(helper, """
+            INSERT INTO visits (id, url, title, visited_at) VALUES
+                (1, 'https://example.com/1', 'Old 1', 1000.0),
+                (2, 'https://example.com/2', 'Old 2', 2000.0),
+                (3, 'https://example.com/3', 'Tie A', 3000.0),
+                (4, 'https://example.com/4', 'Tie B', 3000.0),
+                (5, 'https://example.com/5', 'Tie C', 3000.0),
+                (6, 'https://example.com/6', 'Tie D', 3000.0);
+            """, nil, nil, nil) == SQLITE_OK)
+
+        let page1 = store.visits(matching: "", limit: 2)
+        #expect(page1.map(\.id) == [6, 5])
+        let anchor1 = try #require(page1.last)
+        // Even if the anchor row is deleted before the next page is requested, older rows still load.
+        store.delete(anchor1)
+        let page2 = store.visits(matching: "", before: HistoryStore.PageCursor(anchor1), limit: 2)
+        #expect(page2.map(\.id) == [4, 3])
+        let anchor2 = try #require(page2.last)
+        let page3 = try #require(await store.visitsInBackground(matching: "", before: HistoryStore.PageCursor(anchor2), limit: 2))
+        #expect(page3.map(\.id) == [2, 1])
+        let anchor3 = try #require(page3.last)
+        #expect(store.visits(matching: "", before: HistoryStore.PageCursor(anchor3), limit: 2).isEmpty)
     }
 
     /// Clearing a long history deletes and rewrites the whole file: on a connection of its own,
@@ -202,5 +235,66 @@ struct HistoryStoreTests {
         #expect(await store.visitsInBackground(matching: "αθηνα")?.map(\.title) == ["ΑΘΗΝΑ"])
         #expect(await store.topSitesInBackground(matching: "éclair", limit: 5)?.map(\.url.absoluteString) == ["https://bakery.example/"])
         #expect(store.visits(matching: "eclair").isEmpty, "accents still count, as in the open tabs' search")
+    }
+
+    /// Delete and clear report SQLite failures instead of succeeding silently, and clear
+    /// distinguishes a failed row deletion from a compaction-only (`VACUUM`) failure.
+    @Test func deleteAndClearReportFailuresAndDistinguishVacuumFailure() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID()).sqlite")
+        let store = HistoryStore(fileURL: file)
+        store.record(URL(string: "https://swift.org/")!, title: "Swift")
+        let visit = try #require(store.visits(matching: "").first)
+
+        // Block deletions in SQLite directly so both single delete and full clear fail at DELETE.
+        var helper: OpaquePointer?
+        try #require(sqlite3_open(file.path, &helper) == SQLITE_OK)
+        defer { sqlite3_close(helper) }
+        try #require(sqlite3_exec(helper, "CREATE TRIGGER block_delete BEFORE DELETE ON visits BEGIN SELECT RAISE(ABORT, 'blocked'); END;", nil, nil, nil) == SQLITE_OK)
+
+        #expect(!store.delete(id: visit.id))
+        #expect(store.visits(matching: "").map(\.id) == [visit.id])
+        #expect(await store.clear() == .failed)
+        #expect(store.visits(matching: "").map(\.id) == [visit.id])
+
+        // Lift the delete block but fail compaction: rows are gone and clear reports partial completion.
+        try #require(sqlite3_exec(helper, "DROP TRIGGER block_delete;", nil, nil, nil) == SQLITE_OK)
+        store.vacuumDatabase = { _ in SQLITE_FULL }
+        #expect(await store.clear() == .clearedWithoutVacuum)
+        #expect(store.visits(matching: "").isEmpty)
+
+        // With compaction working again, both single delete and clear succeed cleanly.
+        store.vacuumDatabase = { sqlite3_exec($0, "VACUUM;", nil, nil, nil) }
+        store.record(URL(string: "https://webkit.org/")!, title: "WebKit")
+        let second = try #require(store.visits(matching: "").first)
+        #expect(store.delete(id: second.id))
+        #expect(store.visits(matching: "").isEmpty)
+        store.record(URL(string: "https://example.com/")!, title: "Example")
+        #expect(await store.clear() == .cleared)
+        #expect(store.visits(matching: "").isEmpty)
+
+        // Closed store reports failure on both operations.
+        store.close()
+        #expect(!store.delete(id: second.id))
+        #expect(await store.clear() == .failed)
+    }
+
+    /// A single-visit delete while a full clear is in flight is refused rather than queued with a
+    /// false success before SQLite has confirmed it.
+    @Test func singleDeleteReturnsFalseWhileClearIsInFlight() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID()).sqlite")
+        let store = HistoryStore(fileURL: file)
+        store.record(URL(string: "https://old.example/")!, title: "Old")
+        let visit = try #require(store.visits(matching: "").first)
+
+        var blocker: OpaquePointer?
+        try #require(sqlite3_open(file.path, &blocker) == SQLITE_OK)
+        defer { sqlite3_close(blocker) }
+        try #require(sqlite3_exec(blocker, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+
+        let clearing = Task { await store.clear() }
+        while !store.isClearing { await Task.yield() }
+        #expect(!store.delete(id: visit.id))
+        sqlite3_exec(blocker, "COMMIT", nil, nil, nil)
+        #expect(await clearing.value == .cleared)
     }
 }

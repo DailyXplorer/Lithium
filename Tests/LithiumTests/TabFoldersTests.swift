@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import os
 import Testing
 import WebKit
 @testable import Lithium
@@ -21,6 +23,59 @@ struct TabFoldersTests {
         browser.saveNow()
         let session = try String(decoding: Data(contentsOf: SessionStore.fileURL), as: UTF8.self)
         #expect(session.range(of: "folder") == nil)
+    }
+
+    /// The highlight belongs to the row. The list depends on selection only when
+    /// selecting a tab can reveal it inside a collapsed folder.
+    @Test func switchingOnlyRebuildsTheListForCollapsedFolders() {
+        let browser = makeBrowser()
+        defer { reset(browser) }
+        let loose = browser.newTab(url: page("loose"))
+        let filed = browser.newTab(url: page("filed"))
+        let folder = browser.newFolder(with: filed)
+        let window = browser.commandWindow
+
+        func listChanged(selecting tab: Lithium.Tab) -> Bool {
+            let changed = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking {
+                _ = window.tabListRows
+            } onChange: {
+                changed.withLock { $0 = true }
+            }
+            window.select(tab)
+            return changed.withLock { $0 }
+        }
+
+        #expect(!listChanged(selecting: loose))
+        browser.toggleFolder(folder.id)
+        #expect(listChanged(selecting: filed))
+        #expect(window.tabListRows.map(\.id) == [folder.id, filed.id, loose.id])
+    }
+
+    /// A restored session can interleave folders, loose tabs and tabs from different windows.
+    @Test func interleavedTabsKeepFolderAndWindowOrder() throws {
+        let first = TabFolder(id: UUID(), name: "First")
+        let empty = TabFolder(id: UUID(), name: "Empty")
+        let last = TabFolder(id: UUID(), name: "Last", isCollapsed: true)
+        let main = UUID(), other = UUID()
+        let tabs = [
+            Session.Tab(url: page("outside"), title: "Outside"),
+            Session.Tab(url: page("hidden"), title: "Hidden", folderID: last.id),
+            Session.Tab(url: page("a"), title: "A", folderID: first.id),
+            Session.Tab(url: page("other"), title: "Other", folderID: first.id, windowID: other),
+            Session.Tab(url: page("shown"), title: "Shown", folderID: last.id),
+            Session.Tab(url: page("b"), title: "B", folderID: first.id),
+        ]
+        let windows = [Session.Window(id: main, selectedIndex: 4), Session.Window(id: other)]
+        SessionStore.save(Session(tabs: tabs, folders: [first, empty, last], windows: windows))
+        let browser = Browser()
+        defer { reset(browser) }
+        let window = try #require(browser.windows.first)
+        let rows = window.tabListRows
+        #expect(window.regularTabs.map(\.title) == ["A", "B", "Hidden", "Shown", "Outside"])
+        #expect(rows.map(\.id) == [first.id, browser.tabs[2].id, browser.tabs[5].id, empty.id, last.id, browser.tabs[4].id, browser.tabs[0].id])
+        #expect(rows.compactMap(\.entry).map(\.index) == [0, 1, 1, 0])
+        #expect(browser.windows.last?.regularTabs.map(\.title) == ["Other"])
     }
 
     /// A new folder opens its name field; its tabs come first in the list, in the order Next Tab

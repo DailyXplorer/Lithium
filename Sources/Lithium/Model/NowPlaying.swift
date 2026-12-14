@@ -136,6 +136,10 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     @ObservationIgnored private var unproven: [ObjectIdentifier: [String: (media: Media, frame: Frame, since: Date)]] = [:]
     /// The last wait for such a sound; awaited in tests.
     @ObservationIgnored private(set) var proving: Task<Void, Never>?
+    /// Frame ids seen on each tab's current document, and those retired when the page went away:
+    /// a late IPC message from an outgoing document must not resurrect the player after `didCommit`.
+    @ObservationIgnored private var seenFrames: [ObjectIdentifier: Set<String>] = [:]
+    @ObservationIgnored private var staleFrames: [ObjectIdentifier: Set<String>] = [:]
 
     static let settle: TimeInterval = 1.5
     /// A sound this long or shorter may be an effect (a chat's ping), not something to listen to.
@@ -165,9 +169,11 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     }
     @ObservationIgnored private let channels = NSHashTable<WKUserContentController>.weakObjects()
 
-    /// None while the tab's video is in the floating player, which already shows it.
+    /// Keep a paused track for when its tab comes back, including either side of a split.
+    /// The floating player already has its own controls.
     func shownTab(besides popout: Tab?) -> Tab? {
-        tab === popout ? nil : tab
+        guard let tab, tab !== popout else { return nil }
+        return media?.isPaused == true && browser?.isShown(tab) != true ? nil : tab
     }
 
     /// The script each time (a configuration is made, and before each page); the channel once.
@@ -180,7 +186,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let tab = (message.webView as? PageWebView)?.tab else { return }
+        guard let tab = (message.webView as? PageWebView)?.tab, message.webView === tab.loadedWebView else { return }
         receive(message.body, from: tab, frameInfo: message.frameInfo)
     }
 
@@ -190,10 +196,17 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
         guard let body = body as? [String: Any], let id = body["frame"] as? String,
               browser?.tabs.contains(tab) == true, !tab.isAsleep else { return }
         let isMain = frameInfo.isMainFrame
+        // A main-frame message queued from the previous page carries the old URL after didCommit.
+        if isMain, let fromURL = frameInfo.request.url, let currentURL = tab.loadedWebView?.url,
+           fromURL != currentURL, Self.documentKey(fromURL) != Self.documentKey(currentURL) { return }
         let frame = Frame(id: id, info: isMain ? nil : frameInfo, isSubframe: !isMain)
         if body["audio"] != nil { return receiveAudio(from: tab, frame: frame) }
         if body["released"] != nil { return free(tab) }
         receive(Media(message: body["media"] ?? NSNull(), at: Date()), from: tab, frame: frame)
+    }
+
+    private static func documentKey(_ url: URL) -> String {
+        String(url.absoluteString.prefix { $0 != "#" })
     }
 
     /// A frame playing sound takes the player, as does a page back from the back-forward cache when
@@ -204,14 +217,26 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     /// media still loading) once it has `lasted`, still heard `sustain` seconds after its frame first
     /// reported it.
     func receive(_ media: Media?, from tab: Tab, frame: Frame = Frame(id: ""), lasted: Bool = false) {
-        let holds = tab === self.tab && frame.id == self.frame?.id
         let key = ObjectIdentifier(tab)
+        if !frame.id.isEmpty {
+            // Only the first message from a page in the back-forward cache says "restored".
+            // Accept its later play and pause events under the same id.
+            if media?.isRestored == true { staleFrames[key]?.remove(frame.id) }
+            if staleFrames[key]?.contains(frame.id) == true { return }
+            seenFrames[key, default: []].insert(frame.id)
+        }
+        let holds = tab === self.tab && frame.id == self.frame?.id
         if unheard[key]?.frame.id == frame.id { unheard[key] = nil }
         // Kept only for the same sound: another one (a second ping) may still be heard at the old check.
         let waited = unproven[key]?.removeValue(forKey: frame.id)
-        let next = holds && media?.isPaused != false ? behind[key]?.values.max { $0.media.reportedAt < $1.media.reportedAt } : nil
-        if behind[key]?[frame.id] != nil {
+        let stillAudible = media?.isPaused == false && media?.isAudible == true
+        let next = holds && !stillAudible ? behind[key]?.values.max { $0.media.reportedAt < $1.media.reportedAt } : nil
+        if let background = behind[key]?[frame.id] {
             behind[key]?[frame.id] = media.flatMap { !$0.isPaused && $0.isAudible ? (media: $0, frame: frame) : nil }
+            // A progress report from music still playing behind a video updates the fallback.
+            // Only a new sound or a restart can take the controls back from that video.
+            if self.tab === tab, !holds, let media, !media.isPaused, media.isAudible,
+               background.media.source == media.source { return }
         }
         // An iframe's word needs WebKit's ear, back from the back-forward cache too.
         let isTrusted = !frame.isSubframe || isHeard(tab) != false
@@ -220,8 +245,9 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
             !media.isPaused && media.isAudible && !tab.isMuted && isTrusted && lasts(media)
         }
         if let media, holds || claims(media) || media.isRestored && self.tab == nil && !tab.isMuted && isTrusted {
+            // A toggle belongs to one source. A playlist may reuse the frame for the next track.
+            if !holds || reported?.source != media.source { expected = nil }
             if !holds {
-                expected = nil
                 // Another sound took the player: none still waiting takes it back.
                 if !media.isPaused { unproven.removeAll() }
                 // A third tab's word leaves the claim on the tab heard before.
@@ -269,7 +295,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
             // Turned down only for want of WebKit's ear, which hears no muted tab.
             unheard[key] = (media, frame)
         }
-        // The frame shown stopped: another of the tab's, playing on, shows instead.
+        // The frame shown stopped or went mute. Prefer another still playing over a silent card.
         if let next {
             behind[key]?[next.frame.id] = nil
             receive(next.media, from: tab, frame: next.frame)
@@ -306,11 +332,24 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
         } else if tab === self.tab, let reported, let frame {
             // A paused last word would drop a claim made before WebKit heard the tab: the page says again.
             if !reported.isPaused { receive(reported, from: tab, frame: frame) }
-            // A sound shown paused when it went silent plays again (Web Audio resumed).
-            if !frame.isSubframe { tell(tab, "heard", nil) }
+            // Resync the main frame (or a paused subframe and main frame) so playback resumed via
+            // Web Audio, another element, or a subframe doesn't stay stuck paused.
+            if !frame.isSubframe {
+                tell(tab, "heard", nil)
+            } else if reported.isPaused {
+                if let info = frame.info { tell(tab, "heard", info) }
+                tell(tab, "heard", nil)
+            }
         } else {
             tell(tab, "heard", nil)
         }
+    }
+
+    /// A same-document (SPA) navigation such as leaving a YouTube watch page: asks the holding
+    /// page to drop a hidden paused player. Zero work for tabs not holding the mini player.
+    func sameDocumentNavigation(in tab: Tab) {
+        guard tab === self.tab, frame?.isSubframe == false, !tab.isAsleep else { return }
+        tell(tab, "navigated", nil)
     }
 
     /// An iframe of the tab made Web Audio.
@@ -356,15 +395,26 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
     }
 
     /// The tab closed, fell asleep, went to another page, or was muted. Its iframes' Web Audio is kept
-    /// while its page stays (`pageGone` false): each says so only once.
-    func discard(_ tab: Tab, pageGone: Bool = true) {
+    /// while its page stays (`pageGone` false): each says so only once. `retireFrames` marks the
+    /// outgoing document's frames stale on in-place navigations (`didCommit`) so late IPC messages
+    /// queued before commit cannot resurrect the player.
+    func discard(_ tab: Tab, pageGone: Bool = true, retireFrames: Bool = false) {
         if tab === unpaused { unpaused = nil }
         unheard[ObjectIdentifier(tab)] = nil
         unproven[ObjectIdentifier(tab)] = nil
         if pageGone {
-            behind[ObjectIdentifier(tab)] = nil
-            audioFrames[ObjectIdentifier(tab)] = nil
-            hushed[ObjectIdentifier(tab)] = nil
+            let key = ObjectIdentifier(tab)
+            if retireFrames, let seen = seenFrames.removeValue(forKey: key), browser?.tabs.contains(tab) == true {
+                // Retire the outgoing document only. A long-lived tab must not accumulate
+                // frame ids for every site in its browsing history.
+                staleFrames[key] = seen
+            } else {
+                seenFrames[key] = nil
+                staleFrames[key] = nil
+            }
+            behind[key] = nil
+            audioFrames[key] = nil
+            hushed[key] = nil
         }
         guard tab === self.tab else { return }
         self.tab = nil

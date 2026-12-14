@@ -16,9 +16,9 @@ struct WindowKeysTests {
         defer { browser.close(tab) }
         // Asked once the page is in: its commit drops the prompts of the page before.
         #expect(await waitUntil(60) { !tab.webView.isLoading && tab.webView.url != nil })
-        let host = "camera.example"
-        defer { browser.permissions.set(nil, for: .camera, host: host) }
-        let asked = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id) }
+        let origin = "https://camera.example"
+        defer { browser.permissions.set(nil, for: .camera, origin: origin) }
+        let asked = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id) }
         #expect(await waitUntil(10) { browser.permissions.pending.contains { $0.tabID == tab.id } })
         let request = try #require(browser.permissions.pending.first { $0.tabID == tab.id })
 
@@ -38,7 +38,7 @@ struct WindowKeysTests {
         // Not dismissed, the request is only answered when the tab closes.
         if dismissed { #expect(await asked.value == false) }
         #expect(browser.permissions.pending.isEmpty)
-        #expect(browser.permissions.decisions[host] == nil, "nothing is remembered")
+        #expect(browser.permissions.decisions[origin] == nil, "nothing is remembered")
         #expect(!browser.dismissOverlay())
     }
 
@@ -57,10 +57,10 @@ struct WindowKeysTests {
         #expect(await waitUntil(60) { [first, second].allSatisfy { !$0.webView.isLoading && $0.webView.url != nil } })
         #expect(browser.commandWindow.shownPermissionRequest == nil)
 
-        let host = "camera.example"
-        let otherAsked = Task { await browser.permissions.request([.camera], host: host, tabID: other.id) }
+        let origin = "https://camera.example"
+        let otherAsked = Task { await browser.permissions.request([.camera], origin: origin, tabID: other.id) }
         #expect(await waitUntil(10) { browser.commandWindow.shownPermissionRequest?.tabID == other.id })
-        let focusedAsked = Task { await browser.permissions.request([.microphone], host: host, tabID: focused.id) }
+        let focusedAsked = Task { await browser.permissions.request([.microphone], origin: origin, tabID: focused.id) }
         #expect(await waitUntil(10) { browser.commandWindow.shownPermissionRequest?.tabID == focused.id }, "the focused side's first")
 
         #expect(browser.dismissOverlay())
@@ -69,7 +69,7 @@ struct WindowKeysTests {
         #expect(browser.dismissOverlay())
         #expect(await otherAsked.value == false)
         #expect(browser.permissions.pending.isEmpty)
-        #expect(browser.permissions.decisions[host] == nil, "nothing is remembered")
+        #expect(browser.permissions.decisions[origin] == nil, "nothing is remembered")
     }
 
     /// Lithium's Escape is for its own window only, with nothing over it, and not for a text
@@ -198,9 +198,9 @@ struct WindowKeysTests {
     @Test func escapeTypedInThePageReachesItBeforeThePrompt() async throws {
         let (browser, tab, window) = try await shownBrowser()
         defer { window.orderOut(nil) }
-        let host = "camera.example"
-        defer { browser.permissions.set(nil, for: .camera, host: host) }
-        let asked = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id) }
+        let origin = "https://camera.example"
+        defer { browser.permissions.set(nil, for: .camera, origin: origin) }
+        let asked = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id) }
         #expect(await waitUntil(10) { browser.commandWindow.shownPermissionRequest?.tabID == tab.id })
         #expect(window.makeFirstResponder(tab.webView))
 
@@ -216,7 +216,7 @@ struct WindowKeysTests {
         #expect(await asked.value == false)
         #expect(browser.permissions.pending.isEmpty)
 
-        let again = Task { await browser.permissions.request([.camera], host: host, tabID: tab.id) }
+        let again = Task { await browser.permissions.request([.camera], origin: origin, tabID: tab.id) }
         #expect(await waitUntil(10) { browser.commandWindow.shownPermissionRequest?.tabID == tab.id })
         window.makeFirstResponder(nil)
         let dismissed = browser.takesEscape(try escapeKey(in: window))

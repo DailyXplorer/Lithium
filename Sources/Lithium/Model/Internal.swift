@@ -207,9 +207,9 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             // Open pages of the site keep theirs until their next load.
             if let host = value as? String { browser.privacy.removeAllowedPages(host: host) }
         case "setPermission":
-            if let entry = value as? [String: String], let host = entry["host"],
+            if let entry = value as? [String: String], let origin = entry["origin"] ?? entry["host"],
                let kind = entry["kind"].flatMap(PermissionKind.init(rawValue:)) {
-                browser.permissions.set(entry["decision"].flatMap(PermissionDecision.init(rawValue:)), for: kind, host: host)
+                browser.permissions.set(entry["decision"].flatMap(PermissionDecision.init(rawValue:)), for: kind, origin: origin)
             }
         case "removeAppLink":
             // Asks again next time: "Always allow" is all that is remembered.
@@ -217,7 +217,9 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 browser.appLinks.set(false, scheme: scheme, host: host)
             }
         case "site", "clearSiteData":
-            guard let host = value as? String, !host.isEmpty else { return (nil, "No site") }
+            guard let raw = value as? String, !raw.isEmpty else { return (nil, "No site") }
+            let host = SitePermissions.host(of: raw)
+            guard !host.isEmpty else { return (nil, "No site") }
             // Spaces that keep their own cookies hold the site's data apart from the default store.
             let infos = browser.siteDataStores.map { SiteInfo(host: host, store: $0) }
             for info in infos { await info.load() }
@@ -302,16 +304,35 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             // Their own state, apart from the settings': it reads the vault.
             return await browser.passwords.answerSettings(action, value, window: message.webView?.window)
         case "clearHistory":
-            await browser.clearHistory()
-            return (await visits(browser, matching: ""), nil)
+            let status = await browser.clearHistory()
+            var reply: [String: Any] = ["status": status.bridgeValue]
+            switch status {
+            case .cleared:
+                break
+            case .clearedWithoutVacuum:
+                reply["warning"] = "History was cleared, but the database file couldn’t be compacted."
+            case .failed:
+                reply["error"] = "Couldn’t clear history."
+            }
+            return (reply, nil)
         case "history":
-            // A search, or the next page of one: `{ query, before }`, the id of the last visit shown.
+            // A search, or the next page of one: `{ query, before: { id, visitedAt } }`.
             let more = value as? [String: Any]
-            let before = more?["before"] as? Int64 ?? (more?["before"] as? NSNumber)?.int64Value
-            return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: before), nil)
+            let cursor = (more?["before"] as? [String: Any]).flatMap { entry -> HistoryStore.PageCursor? in
+                guard let id = entry["id"] as? Int64 ?? (entry["id"] as? NSNumber)?.int64Value,
+                      let visitedAt = entry["visitedAt"] as? Double ?? (entry["visitedAt"] as? NSNumber)?.doubleValue else { return nil }
+                return HistoryStore.PageCursor(visitedAt: visitedAt, id: id)
+            }
+            return (await visits(browser, matching: more?["query"] as? String ?? value as? String ?? "", before: cursor), nil)
         case "deleteVisit":
-            if let id = value as? Int64 ?? (value as? NSNumber)?.int64Value { browser.history.delete(id: id) }
-            return (nil, nil)
+            guard !browser.history.isClearing else {
+                return (["deleted": false, "error": "History is currently being cleared."], nil)
+            }
+            guard let id = value as? Int64 ?? (value as? NSNumber)?.int64Value else {
+                return (["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
+            }
+            let deleted = browser.history.delete(id: id)
+            return (deleted ? ["deleted": true] : ["deleted": false, "error": "Couldn’t remove that visit from history."], nil)
         default:
             return (nil, "Unknown action")
         }
@@ -392,9 +413,11 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     /// Read off the main thread; nil for a query the page already replaced with a newer one.
-    private func visits(_ browser: Browser, matching query: String, before: Int64? = nil) async -> [[String: Any]]? {
+    private func visits(_ browser: Browser, matching query: String, before: HistoryStore.PageCursor? = nil) async -> [[String: Any]]? {
         await browser.history.visitsInBackground(matching: query, before: before, limit: Self.historyPageLength)?.map {
-            ["id": $0.id, "url": $0.url.absoluteString, "title": $0.title, "time": $0.date.timeIntervalSince1970 * 1000]
+            // Send `visitedAt` as raw epoch seconds alongside millisecond `time` so keyset cursors
+            // round-trip bit-for-bit without `* 1000 / 1000` floating-point drift.
+            ["id": $0.id, "url": $0.url.absoluteString, "title": $0.title, "time": $0.date.timeIntervalSince1970 * 1000, "visitedAt": $0.date.timeIntervalSince1970]
         }
     }
 
@@ -517,9 +540,13 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 },
                 "allowedPages": browser.privacy.allowedPages.keys.sorted(),
             ],
-            "permissions": browser.permissions.decisions.keys.sorted().map { host in
-                var entry: [String: String] = ["host": host]
-                for (kind, decision) in browser.permissions.decisions[host] ?? [:] { entry[kind.rawValue] = decision.rawValue }
+            "permissions": browser.permissions.decisions.keys.sorted().map { origin in
+                var entry: [String: String] = [
+                    "origin": origin,
+                    "label": SitePermissions.displayName(for: origin),
+                    "host": SitePermissions.host(of: origin),
+                ]
+                for (kind, decision) in browser.permissions.decisions[origin] ?? [:] { entry[kind.rawValue] = decision.rawValue }
                 return entry
             },
             "appLinks": browser.appLinks.allowed.keys.sorted().flatMap { host in
@@ -553,12 +580,12 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
                 "energySaving": browser.energy.mode.rawValue,
             ] as [String: Any],
             "extensions": browser.extensions.installed.map { entry in
-                let context = browser.extensions.contexts[entry.id]
                 return [
                     "id": entry.id, "name": entry.name, "version": entry.version, "enabled": entry.isEnabled,
-                    "hasOptions": context?.optionsPageURL != nil,
+                    "hasOptions": browser.extensions.optionsURL(for: entry.id) != nil,
                     "icon": icon(of: entry, in: browser.extensions),
                     "refusedVersion": entry.refusedVersion ?? "",
+                    "error": browser.extensions.errorMessage(for: entry.id) ?? "",
                 ] as [String: Any]
             },
             "about": [

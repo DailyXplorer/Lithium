@@ -24,7 +24,7 @@ These pictures are generated, not taken from anyone's browsing. `ShowcaseShots` 
 1. Open `Lithium.dmg` and drag Lithium to Applications.
 2. Open Lithium. The first time, macOS says it could not verify the app: Lithium is signed, but not notarized by Apple, which takes a paid developer account. Open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway**.
 
-Lithium then updates itself. Once a day it asks GitHub whether a newer release exists, downloads it, checks that Lithium's release key signed it, and installs it when you quit (`Model/Updater.swift`). Settings › About shows where it stands, checks on demand, and turns the daily check off. A copy you built yourself has no updater and never asks.
+Lithium then updates itself. Once a day it asks GitHub whether a newer release exists, downloads it, checks that Lithium's release key signed it, and replaces the app when you quit and keeps the previous copy if the replacement fails (`Model/Updater.swift`). Settings › About shows where it stands, checks on demand, and turns the daily check off. A copy you built yourself has no updater and never asks.
 
 ## Build and run
 
@@ -53,6 +53,7 @@ On the first build, `scripts/update-filters.py` downloads the filter lists and c
 
 ## Protections
 
+- **Site permissions.** Camera, microphone, location and download decisions apply to the exact scheme, host and port. After updating from 0.2, sites with an old host-only grant ask again. Existing blocks stay in place.
 - **Network and cosmetic blocking.** uBlock Origin (filters, privacy, badware, quick-fixes, unbreak, resource-abuse), EasyList, EasyPrivacy, Peter Lowe and URLhaus, compiled into native WebKit content rules by AdGuard's converter.
 - **Advanced uBO rules.** Scriptlets (anti-adblock defusers, YouTube ad removal, …), procedural cosmetics like `:has()`, and CSS injection. AdGuard's filter engine picks the rules for each page and Lithium injects them at document start, before any page script. uBO's `+js()` filters run uBlock Origin's own scriptlets with uBO's own argument parser (`Privacy/UBOScriptlets.swift`), as they would in uBO: AdGuard's look-alikes take different arguments and lack the newest ones, which YouTube's ads are fought with. `node scripts/update-ubo-scriptlets.mjs [tag]` refreshes them from a uBO release.
 - **Fingerprinting protection.** WebKit's own Advanced Fingerprinting Protection (engine-level canvas noise, window-sized `screen`, link decoration filtering), plus Brave-style farbling (`Resources/Scripts/farbling.js`): deterministic noise per site and session on canvas, OffscreenCanvas, WebGL `readPixels`, audio and `hardwareConcurrency`, a reduced voice list, and the same protection for same-origin iframes. Invisible to `toString` checks.
@@ -109,7 +110,7 @@ Optional intelligence features, toggled one by one in Settings › Max.
 
 Extensions from the Chrome Web Store install with the store's own Add to Chrome button, and run on WebKit's own extension support (`WKWebExtension`, macOS 15.4 and later), without Chrome. On the store, Lithium presents itself as Chrome 141 and gives the page the `chrome.webstorePrivate` and `chrome.management` calls its button uses (`Resources/Scripts/webstore.js`, answered by `WebstoreBridge` in `Model/ChromeWebStore.swift`). A click asks first, in Lithium's own dialog, listing what the extension can do in Chrome's words. The package then comes from Google's update server, and must be the extension the store named (the id in the CRX3 header has to match). Lithium does not check the package's signatures: the download comes straight from Google over HTTPS. Lithium keeps its ZIP archive in `~/Library/Application Support/Lithium/Extensions`, with an unpacked copy it loads at launch (`Model/Extensions.swift`), since WebKit would unpack the archive again at every launch.
 
-The puzzle-piece button at the bottom of the sidebar lists extensions, their badges and shortcuts to their options. Popup links open in tabs. Settings › Extensions shows load errors and lets you turn an extension off or remove it with its data. Extensions can work with tabs, open windows, add context menu items and handle keyboard shortcuts. Lithium remembers optional permissions you grant across launches. Some Chrome APIs are unavailable in WebKit. Compatibility scripts help background scripts, popups and options pages load when those APIs are missing.
+The puzzle-piece button at the bottom of the sidebar lists extensions, their badges and shortcuts to their options. Popup links open in tabs. Settings › Extensions shows load errors and lets you turn an extension off or remove it with its data. Extensions can work with tabs, open windows, add context menu items and handle keyboard shortcuts. Lithium remembers permanent optional permissions across launches while the extension still requests them. A temporary grant expires by the end of the session. Extensions cannot open private windows. Some Chrome APIs are unavailable in WebKit. Compatibility scripts help background scripts, popups and options pages load when those APIs are missing.
 
 `LITHIUM_LIVE_TESTS=1 CFFIXED_USER_HOME=$(mktemp -d) swift test --filter BrowserTests/addsAnExtension` adds SponsorBlock from the real store, through its button and Lithium's dialog, and watches it skip a sponsor on YouTube.
 
@@ -140,7 +141,7 @@ Other clients take `{ "mcpServers": { "lithium": { "command": "/Applications/Lit
 
 ## Settings and internal pages
 
-Settings (`lithium://settings`, ⌘,) and History (`lithium://history`, ⌘Y) are web pages, served from `Resources/Pages`. Websites cannot open `lithium://` pages or load their files, and the page's bridge to the app (`InternalBridge`) only exists while a tab shows one.
+Settings (`lithium://settings`, ⌘,) and History (`lithium://history`, ⌘Y) are web pages, served from `Resources/Pages`. Websites cannot open `lithium://` pages or load their files, and the page's bridge to the app (`InternalBridge`) only exists while a tab shows one. History loads older visits in batches, including visits with the same timestamp. If a deletion fails, History shows the error and keeps the entries visible.
 
 ## Shortcuts
 

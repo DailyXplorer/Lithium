@@ -9,8 +9,7 @@ import WebKit
 @testable import Lithium
 
 /// A whole Browser: its tabs, their web processes and its background loops. It keeps its data
-/// in the home folder, so this suite only runs in a throwaway one:
-/// `CFFIXED_USER_HOME=$(mktemp -d) swift test --filter BrowserTests`.
+/// in the home folder, so this suite only runs in a throwaway one. Use `./scripts/test --filter BrowserTests`.
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
 struct BrowserTests {
@@ -128,6 +127,38 @@ struct BrowserTests {
 
         browser.close(closed)
         #expect(find.isVisible && find.linkTab === kept)
+    }
+
+    /// Count only the load handler's measurements. A resize may run its own check before or after it.
+    @Test(arguments: [32, 33])
+    func clipMeasuresWidthOnceAtLoad(overflow: Int) async throws {
+        let configuration = WKWebViewConfiguration()
+        let controller = configuration.userContentController
+        controller.addUserScript(WKUserScript(source: """
+            addEventListener('load', () => {
+              const width = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth').get;
+              window.reads = 0;
+              Object.defineProperty(document.scrollingElement, 'clientWidth', {
+                configurable: true, get() { window.reads++; return width.call(this); }
+              });
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        PageStyle.scripts(for: URL(string: "http://127.0.0.1/")!).forEach(controller.addUserScript)
+        controller.addUserScript(WKUserScript(source: """
+            addEventListener('load', () => { delete document.scrollingElement.clientWidth; });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800), configuration: configuration)
+        let loaded = PageLoad()
+        view.navigationDelegate = loaded
+        view.loadHTMLString("""
+            <!doctype html><body style="margin:0"><div style="width:calc(100vw + \(overflow)px)">wide</div>
+            """, baseURL: nil)
+        try await loaded.wait()
+        let reads = try await view.callAsyncJavaScript("return window.reads", contentWorld: .defaultClient)
+        let state = try await view.evaluateJavaScript("getComputedStyle(document.documentElement).overflowX")
+        #expect(reads as? Int == 1)
+        #expect(state as? String == (overflow == 32 ? "clip" : "visible"))
     }
 
     /// A wide page clips sideways overflow; a split pane's width or zooming in leaves it scrollable,

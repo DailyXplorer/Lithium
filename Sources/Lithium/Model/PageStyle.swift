@@ -31,9 +31,13 @@ enum PageStyle {
         const check = () => {
           pending = false;
           const root = document.scrollingElement, sheet = style.sheet;
-          if (!wide.matches || !root || !root.clientWidth || !sheet) return;
+          if (!wide.matches || !root || !sheet) return;
+          // Reading clientWidth before lifting the clip can force a second layout at load.
+          // A hidden view with no width yet must keep its previous clipping state.
+          const wasDisabled = sheet.disabled;
           sheet.disabled = true;
-          sheet.disabled = root.scrollWidth - root.clientWidth > 32;
+          const width = root.clientWidth;
+          sheet.disabled = width ? root.scrollWidth - width > 32 : wasDisabled;
         };
         // Fixed boxes don't widen the page, nor do scrolling or clipping ones with what they hide.
         // An element without a box (display: contents, a framework's wrapper) is looked into.

@@ -82,6 +82,7 @@
   let running = true;
   const probed = [];
   let observer;
+  let firstScan = true;
 
   // A shadow tree's rule can't see attributes outside it, so its top elements are probed.
   const probe = (root) => {
@@ -145,7 +146,7 @@
   };
 
   // A page that changes all the time is checked at most every THROTTLE ms: past BUSY bursts in two
-  // seconds without user input, until the next input or SILENCE ms without change. A burst count
+  // seconds without interaction, until the next interaction or SILENCE ms without change. A burst count
   // can't lift it, as the throttle itself lowers the count. Changes accumulate meanwhile.
   const BUSY = 30;
   const SILENCE = 4000;
@@ -169,7 +170,10 @@
     if (++bursts > BUSY) throttled = true;
   };
   for (const type of ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart']) {
-    addEventListener(type, () => {
+    addEventListener(type, (event) => {
+      // Hovering over animated video controls would restart font checks on every frame.
+      // Dragging, clicking, typing and scrolling still flush pending changes before paint.
+      if (type === 'pointermove' && !event.buttons) return;
       bursts = 0;
       windowStart = performance.now();
       throttled = false;
@@ -187,6 +191,13 @@
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     lastFlush = performance.now();
+    // The first pass sees the whole document. Observing the parser before it would
+    // retain a record per insertion and check new icons twice via their stylesheets.
+    if (firstScan) {
+      firstScan = false;
+      observer.observe(document, OPTIONS);
+      if (document.documentElement) pending.add(document.documentElement);
+    }
     // The reader shows its own document in its own font.
     if (window.__lithiumReader) {
       changed.clear();
@@ -394,9 +405,8 @@
   });
 
   adopt(document);
-  observer.observe(document, OPTIONS);
   document.addEventListener('load', (event) => {
-    if (event.target.localName === 'link') queueSheet(event.target);
+    if (!firstScan && event.target.localName === 'link') queueSheet(event.target);
   }, true);
   // Custom elements defined late attach shadow roots that no mutation reports.
   const findLateShadowRoots = (root) => {
@@ -410,8 +420,8 @@
       else queue(element);
     }
   };
-  addEventListener('load', () => findLateShadowRoots(document));
-  queue(document.documentElement);
+  addEventListener('load', () => { if (running && !firstScan) findLateShadowRoots(document); });
+  schedule();
 
   window.__lithiumFont = {
     use(family, base64) {
@@ -420,8 +430,8 @@
       if (running) return;
       running = true;
       shadowRoots = new WeakSet();
-      observer.observe(document, OPTIONS);
-      queue(document.documentElement);
+      firstScan = true;
+      schedule();
     },
     // Marks stay; the next start checks them all again.
     stop() {

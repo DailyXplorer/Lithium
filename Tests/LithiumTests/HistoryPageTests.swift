@@ -15,12 +15,14 @@ struct HistoryPageTests {
             let body = message.body as? [String: Any]
             guard body?["action"] as? String == "history" else { return (nil, nil) }
             asked.append(body?["value"] ?? NSNull())
-            let before = (body?["value"] as? [String: Any])?["before"] as? Int
-            let start = before.map { $0 - 1 } ?? 600
+            let before = (body?["value"] as? [String: Any])?["before"] as? [String: Any]
+            let beforeID = before?["id"] as? Int
+            let start = beforeID.map { $0 - 1 } ?? 600
             let ids = stride(from: start, to: max(start - InternalBridge.historyPageLength, 0), by: -1)
             let newest = newest
             return (ids.map { id -> [String: Any] in
-                ["id": id, "url": "https://example.com/\(id)", "title": "Visit \(id)", "time": newest - Double(600 - id) * 60_000]
+                let ms = newest - Double(600 - id) * 60_000
+                return ["id": id, "url": "https://example.com/\(id)", "title": "Visit \(id)", "time": ms, "visitedAt": ms / 1000]
             }, nil)
         }
     }
@@ -52,7 +54,9 @@ struct HistoryPageTests {
         _ = try await webView.callAsyncJavaScript("more()", contentWorld: .page)
         #expect(try await rows(600))
         let next = try #require(visits.asked.last as? [String: Any])
-        #expect(next["before"] as? Int == 101 && next["query"] as? String == "")
+        let cursor = try #require(next["before"] as? [String: Any])
+        let expectedTime = (visits.newest - Double(600 - 101) * 60_000) / 1000
+        #expect(cursor["id"] as? Int == 101 && cursor["visitedAt"] as? Double == expectedTime && next["query"] as? String == "")
 
         let headings = try await webView.callAsyncJavaScript(
             "const labels = [...document.querySelectorAll('.day h3')].map((h) => h.textContent); return labels.length === new Set(labels).size",

@@ -165,8 +165,9 @@
   const more = () => {
     if (complete || loading || !shown.length) return;
     const current = generation;
+    const last = shown[shown.length - 1];
     loading = true;
-    call('history', { query, before: shown[shown.length - 1].id }).then((visits) => {
+    call('history', { query, before: { id: last.id, visitedAt: last.visitedAt } }).then((visits) => {
       if (current !== generation) return;
       loading = false;
       if (visits) append(visits);

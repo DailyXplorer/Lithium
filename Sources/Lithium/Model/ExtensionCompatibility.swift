@@ -13,7 +13,7 @@ enum ExtensionCompatibility {
 
     @MainActor static let userScript = WKUserScript(
         source: String(decoding: source, as: UTF8.self),
-        injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+        injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
     )
 
     struct OutsideFolder: Error {}
@@ -132,7 +132,7 @@ enum ExtensionCompatibility {
     static func injectCompatTag(into html: String) -> String {
         let tag = "<script src=\"/\(Self.script)\"></script>"
         guard !html.contains(Self.script) else { return html }
-        if let head = html.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        if let head = html.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
             var copy = html
             copy.insert(contentsOf: "\n\(tag)", at: head.upperBound)
             return copy
@@ -142,7 +142,8 @@ enum ExtensionCompatibility {
             copy.insert(contentsOf: "\(tag)\n", at: firstScript.lowerBound)
             return copy
         }
-        return "\(tag)\n\(html)"
+        // A script before the doctype would put an otherwise standard page in quirks mode.
+        return "\(html)\n\(tag)"
     }
 
     private static func jsonString(_ string: String) throws -> String {

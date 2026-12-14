@@ -1990,7 +1990,8 @@ extension Tab: WKWebExtensionTab {
     }
 
     func duplicate(using configuration: WKWebExtension.TabConfiguration, for context: WKWebExtensionContext) async throws -> (any WKWebExtensionTab)? {
-        guard let browser else { return nil }
+        guard let browser, !isEphemeral else { return nil }
+        guard Extensions.mayOpen(url) else { throw Extensions.RefusedAddress() }
         let copy = browser.newTab(url: url, selecting: configuration.shouldBeActive, configuration: browser.extensions.configuration(for: url))
         if configuration.shouldBeMuted { copy.isMuted = true }
         return copy

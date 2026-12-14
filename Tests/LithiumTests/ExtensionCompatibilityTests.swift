@@ -447,7 +447,7 @@ struct ExtensionCompatibilityTests {
     /// `action.getUserSettings`, and `runtime.getPlatformInfo` don't crash settings UI), and
     /// `ExtensionPopupDelegate` opens allowed popup links in a browser tab while refusing `file://`.
     @Test func optionsPageShimsAndPopupLinksWorkEndToEnd() async throws {
-        let id = "aabbccddeeff11223344556677889900"
+        let id = "aabbccddeeffaabbccddeeffaabbccdd"
         let files = [
             "manifest.json": #"""
                 {"manifest_version": 3, "name": "Portable", "version": "1.0",
@@ -504,9 +504,10 @@ struct ExtensionCompatibilityTests {
         for _ in 0..<30 where popupWebView.isLoading {
             try await Task.sleep(for: .milliseconds(50))
         }
-        let target = URL(string: "https://example.com/settings")!
+        let (listener, target) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "Settings")])
+        defer { listener.cancel() }
         let forbidden = URL(string: "file:///etc/hosts")!
-        _ = try await popupWebView.callAsyncJavaScript("window.open('https://example.com/settings', '_blank'); window.open('file:///etc/hosts', '_blank');", contentWorld: .page)
+        _ = try await popupWebView.callAsyncJavaScript("window.open('\(target.absoluteString)', '_blank'); window.open('file:///etc/hosts', '_blank');", contentWorld: .page)
         for _ in 0..<30 where !browser.tabs.contains(where: { $0.url == target }) {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -536,7 +537,10 @@ struct ExtensionCompatibilityTests {
                 <!doctype html><head><title>Options</title></head><body></body>
                 """,
         ]
+        let (listener, page) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "Test")])
+        defer { listener.cancel() }
         let browser = Browser()
+        browser.showWindow = { _, _ in nil }
         await browser.extensions.waitUntilLoaded()
         try await browser.extensions.install(archive: try archive(files), id: id)
         defer { Task { await browser.extensions.remove(id: id) } }
@@ -549,20 +553,27 @@ struct ExtensionCompatibilityTests {
 
         // `chrome.windows.create` opens a tab for an allowed URL and refuses local files.
         let created = try? await optionsTab.webView.callAsyncJavaScript(
-            "const w = await chrome.windows.create({ url: 'https://example.com/' }); return w?.id != null",
+            "const w = await chrome.windows.create({ url: '\(page.absoluteString)', focused: false }); return w?.id != null",
             contentWorld: .page
         ) as? Bool
         #expect(created == true)
-        #expect(browser.tabs.contains { $0.url == URL(string: "https://example.com/") })
+        #expect(browser.tabs.contains { $0.url == page })
         let refusedFile = try? await optionsTab.webView.callAsyncJavaScript(
             "try { await chrome.windows.create({ url: 'file:///etc/hosts' }); return false; } catch { return true; }",
             contentWorld: .page
         ) as? Bool
         #expect(refusedFile == true)
+        let count = browser.windows.count
+        let refusedPrivate = try? await optionsTab.webView.callAsyncJavaScript(
+            "try { await chrome.windows.create({ incognito: true, focused: false }); return false; } catch { return true; }",
+            contentWorld: .page
+        ) as? Bool
+        #expect(refusedPrivate == true)
+        #expect(browser.windows.count == count)
 
         // `chrome.contextMenus` surfaces items on normal tabs and never on private tabs.
-        let normalTab = browser.newTab(url: URL(string: "https://example.com/")!)
-        let privateTab = browser.newTab(url: URL(string: "https://example.com/")!, privateStore: .nonPersistent())
+        let normalTab = browser.newTab(url: page)
+        let privateTab = browser.newTab(url: page, privateStore: .nonPersistent())
         defer { browser.close(normalTab); browser.close(privateTab) }
         var menuTitles: [String] = []
         for _ in 0..<50 where menuTitles.isEmpty {

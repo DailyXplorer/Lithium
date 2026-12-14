@@ -92,8 +92,15 @@ final class AddressSuggestions {
         selectedIndex = named.first.map { $0.match.isWhole && !$0.match.hasTypo } == true ? 1 : 0
         pointerAtChange = pointerLocation()
         historyQuery?.cancel()
+        // Even a read that never shows a row replaces the pending query of another window.
+        // Skip it if the list is full or the edit ended before the task started.
+        guard items.count < Self.limit else {
+            historyQuery = nil
+            return
+        }
         historyQuery = Task { [weak self] in
-            guard let sites = await history.topSitesInBackground(matching: query, limit: Self.limit),
+            guard !Task.isCancelled, self != nil,
+                  let sites = await history.topSitesInBackground(matching: query, limit: Self.limit),
                   !Task.isCancelled, let self else { return }
             let visited = sites.filter { seen.insert($0.url.absoluteString).inserted }.map { Suggestion.history(title: $0.title, url: $0.url) }
             items = Array((items + visited).prefix(Self.limit))

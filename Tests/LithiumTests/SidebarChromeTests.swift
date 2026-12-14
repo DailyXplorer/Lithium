@@ -49,6 +49,72 @@ struct SidebarChromeTests {
         #expect(abs(pageRect.minX - Layout.sidebarWidth) <= 1, "page card starts beside the sidebar: \(pageRect)")
     }
 
+    /// A hidden player gives the entire space above the toolbar back to the tabs.
+    @Test func pausedPlayerFreesTheSidebarWhenLeavingItsTab() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: Preference.miniPlayer)
+        defaults.set(true, forKey: Preference.miniPlayer)
+        defer { defaults.set(saved, forKey: Preference.miniPlayer) }
+        let (browser, song, window) = try await shownBrowser(sidebarVisible: true)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let other = browser.newTab(selecting: false)
+        let content = try #require(window.contentView)
+        let listHeight = {
+            self.allSubviews(in: content).compactMap { $0 as? NSScrollView }
+                .map { self.topLeftFrame(of: $0, in: content) }
+                .filter { $0.maxX <= Layout.sidebarWidth }
+                .map(\.height).max() ?? 0
+        }
+        let height = listHeight()
+        try #require(height > 0)
+        let player = browser.nowPlaying
+        player.receive(NowPlaying.Media(message: ["paused": false, "duration": 60], at: Date()), from: song)
+        #expect(await waitUntil(5) { listHeight() < height - 50 })
+        player.receive(NowPlaying.Media(message: ["paused": true, "duration": 60], at: Date()), from: song)
+        browser.select(other)
+        #expect(await waitUntil(5) { abs(listHeight() - height) < 1 })
+        browser.select(song)
+        #expect(await waitUntil(5) { listHeight() < height - 50 })
+        defaults.set(false, forKey: Preference.miniPlayer)
+        #expect(await waitUntil(5) { abs(listHeight() - height) < 1 })
+    }
+
+    /// A switch updates both highlights even when several selections land in a single frame.
+    @Test func tabHighlightFollowsRapidSelection() async throws {
+        let (browser, first, window) = try await shownBrowser(sidebarVisible: true)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let second = browser.newTab(selecting: false)
+        let third = browser.newTab(selecting: false)
+        let content = try #require(window.contentView)
+        let list = try #require(allSubviews(in: content).compactMap { $0 as? NSScrollView }
+            .map { topLeftFrame(of: $0, in: content) }
+            .filter { $0.maxX <= Layout.sidebarWidth }.max { $0.height < $1.height })
+        // Sample the row's left padding, away from the icon, title and buttons.
+        let sidebarRowHeight: CGFloat = 34
+        let points = (0..<3).map { index in
+            CGPoint(x: list.minX + 6, y: list.minY + sidebarRowHeight / 2 + CGFloat(index) * (sidebarRowHeight + 2))
+        }
+        func highlighted(_ tab: Lithium.Tab) -> Bool {
+            let pixels = colors(at: points, in: window)
+            let rows = browser.commandWindow.regularTabs.prefix(3)
+            guard pixels.count == 3, rows.count == 3, let index = rows.firstIndex(of: tab) else { return false }
+            return !pixels.areAlike && pixels.indices.filter { $0 != index }.map { pixels[$0] }.areAlike
+        }
+
+        for tab in [first, second, third, first] {
+            browser.select(third)
+            browser.select(second)
+            browser.select(tab)
+            #expect(await waitUntil(5) { tab.loadedWebView?.window === window && highlighted(tab) })
+        }
+    }
+
     /// Hiding the sidebar hides the traffic lights and address bar; hovering the left edge slides
     /// out the full sidebar peek with traffic lights and address bar, and moving away hides it.
     @Test func hiddenSidebarPeeksOnLeftEdgeWithLightsAndAddressBar() async throws {

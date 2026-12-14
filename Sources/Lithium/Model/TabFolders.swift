@@ -118,15 +118,23 @@ extension BrowserWindow {
         let entries = tabListEntries
         let shown = spaceFolders
         guard !shown.isEmpty else { return entries.map(TabListRow.tab) }
-        let selected = selectedTabID
+        // tabListEntries already groups each folder's rows together, with loose tabs last.
+        var remaining = entries[...]
         var rows: [TabListRow] = []
+        rows.reserveCapacity(entries.count + shown.count)
         for folder in shown {
             rows.append(.folder(folder))
-            rows += entries.filter { entry in
-                guard entry.tab.folderID == folder.id else { return false }
-                return !folder.isCollapsed || selected.map { entry.tab.id == $0 || entry.split?.contains($0) == true } == true
-            }.map(TabListRow.tab)
+            // An expanded folder shows all its tabs. Reading the selection there would
+            // make SwiftUI rebuild the entire list on every switch.
+            let selected = folder.isCollapsed ? selectedTabID : nil
+            while let entry = remaining.first, entry.tab.folderID == folder.id {
+                remaining.removeFirst()
+                if !folder.isCollapsed || selected.map({ entry.id == $0 || entry.split?.contains($0) == true }) == true {
+                    rows.append(.tab(entry))
+                }
+            }
         }
-        return rows + entries.filter { $0.tab.folderID == nil }.map(TabListRow.tab)
+        for entry in remaining { rows.append(.tab(entry)) }
+        return rows
     }
 }

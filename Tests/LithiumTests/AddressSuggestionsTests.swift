@@ -35,6 +35,19 @@ struct AddressSuggestionsTests {
         ])
     }
 
+    /// A cancelled edit must not take the place of another window's pending history query.
+    @Test func aDismissedSearchLeavesOtherHistoryQueriesAlone() async {
+        let store = history([("https://swift.example/", "Swift", 1)])
+        let suggestions = AddressSuggestions()
+        suggestions.update(query: "unused", tabs: [], pins: [], history: store)
+        let task = suggestions.historyQuery
+        suggestions.clear()
+        let other = store.topSitesQuery(matching: "swift", limit: 1)
+        await task?.value
+        #expect(await other()?.first?.title == "Swift")
+        #expect(suggestions.items.isEmpty)
+    }
+
     /// Typing faster than the history answers only ever shows the pages for the latest text.
     @Test func historyForReplacedTextNeverShows() async {
         let store = history([("https://swift.org/", "Swift", 1), ("https://github.com/", "GitHub", 1)])

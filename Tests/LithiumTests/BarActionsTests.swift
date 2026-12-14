@@ -168,6 +168,19 @@ struct BarActionsTests {
         browser.commandWindow.submitAddress(text, editing: tab?.id)
     }
 
+    @Test func fullSuggestionListLeavesHistoryAvailableToOtherWindows() async {
+        let browser = browser(with: ["settings1", "settings2", "settings3"])
+        defer { reset(browser) }
+        let pins = (1...3).map { Pin(id: UUID(), url: URL(string: "https://settings\($0).example/")!, title: "Settings") }
+        let other = browser.history.topSitesQuery(matching: "elsewhere", limit: 1)
+        let suggestions = browser.commandWindow.suggestions
+        suggestions.update(query: "settings", tabs: browser.tabs, pins: pins, history: browser.history, actions: [.settings])
+        await suggestions.historyQuery?.value
+        #expect(suggestions.items.count == 8)
+        #expect(suggestions.selected == .action(.settings))
+        #expect(await other() != nil, "no history row could be shown, so the pending query should still run")
+    }
+
     /// Only what the menus would enable, and a toggle's current side.
     @Test func offersOnlyWhatCanRunNow() {
         let browser = browser(with: ["a", "b"])

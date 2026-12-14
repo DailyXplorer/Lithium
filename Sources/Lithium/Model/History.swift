@@ -11,6 +11,22 @@ struct Visit: Identifiable, Hashable {
 /// Browsing history in a local SQLite file. Nothing leaves the machine.
 @MainActor
 final class HistoryStore {
+    /// Outcome of clearing history: deleting rows and compacting the file are distinct steps,
+    /// because a failed `VACUUM` still leaves history empty while old bytes may remain on disk.
+    enum ClearResult: Equatable, Sendable {
+        case cleared
+        case clearedWithoutVacuum
+        case failed
+
+        var bridgeValue: String {
+            switch self {
+            case .cleared: "cleared"
+            case .clearedWithoutVacuum: "clearedWithoutVacuum"
+            case .failed: "failed"
+            }
+        }
+    }
+
     private var db: OpaquePointer?
     private var lastRecorded: (url: URL, date: Date)?
     /// Titles waiting to be written, by address: a page that retitles itself (an unread count,
@@ -20,6 +36,8 @@ final class HistoryStore {
     private var titleWrite: Task<Void, Never>?
     /// Shorter in tests.
     var titleDelay = Duration.seconds(30)
+    /// Runs `VACUUM` during `clear()`; tests can replace it to exercise compaction-only failures.
+    var vacuumDatabase: @Sendable (OpaquePointer?) -> Int32 = { sqlite3_exec($0, "VACUUM;", nil, nil, nil) }
     /// The address bar's query reads every visit (70 ms at 200,000): its own connection, off the main thread.
     private let search: HistorySearch
     private let fileURL: URL
@@ -197,40 +215,59 @@ final class HistoryStore {
         return sites
     }
 
-    func delete(_ visit: Visit) {
+    @discardableResult
+    func delete(_ visit: Visit) -> Bool {
         delete(id: visit.id)
     }
 
-    func delete(id: Int64) {
+    @discardableResult
+    func delete(id: Int64) -> Bool {
+        // Never queue a single delete while a full clear holds the database lock: returning
+        // before SQLite runs the statement would falsely confirm deletion.
+        guard !isClearing else { return false }
         writeTitles()
-        run("DELETE FROM visits WHERE id = ?", id)
+        return run("DELETE FROM visits WHERE id = ?", id)
     }
 
     /// Deleting every visit and rewriting the file takes seconds on a long history: it runs on a
     /// connection of its own, off the main thread, which waits for the main one's short writes.
-    func clear() async {
+    @discardableResult
+    func clear() async -> ClearResult {
         titleWrite?.cancel()
         titleWrite = nil
         pendingTitles = [:]
         lastRecorded = nil
-        guard db != nil else { return }
+        guard db != nil else { return .failed }
         runningClears += 1
         if heldWrites == nil { heldWrites = [] }
         let fileURL = fileURL
-        await Task.detached(priority: .userInitiated) {
+        let vacuum = vacuumDatabase
+        let result: ClearResult = await Task.detached(priority: .userInitiated) {
             var db: OpaquePointer?
             defer { sqlite3_close(db) }
-            guard sqlite3_open(fileURL.path, &db) == SQLITE_OK else { return }
-            sqlite3_busy_timeout(db, 5_000)
-            if sqlite3_exec(db, "DELETE FROM visits; VACUUM;", nil, nil, nil) != SQLITE_OK {
-                NSLog("Lithium: couldn’t clear history: %@", String(cString: sqlite3_errmsg(db)))
+            guard sqlite3_open(fileURL.path, &db) == SQLITE_OK else {
+                NSLog("Lithium: couldn’t open history to clear it")
+                return .failed
             }
+            sqlite3_busy_timeout(db, 5_000)
+            guard sqlite3_exec(db, "DELETE FROM visits;", nil, nil, nil) == SQLITE_OK else {
+                NSLog("Lithium: couldn’t clear history: %@", String(cString: sqlite3_errmsg(db)))
+                return .failed
+            }
+            // Keep deletion and compaction separate so a VACUUM failure never masquerades as
+            // undeleted history, nor hides that old file pages weren't reclaimed.
+            if vacuum(db) != SQLITE_OK {
+                NSLog("Lithium: cleared history but couldn’t vacuum database: %@", String(cString: sqlite3_errmsg(db)))
+                return .clearedWithoutVacuum
+            }
+            return .cleared
         }.value
         runningClears -= 1
-        guard runningClears == 0 else { return }
+        guard runningClears == 0 else { return result }
         let held = heldWrites ?? []
         heldWrites = nil
-        for write in held { run(write.sql, values: write.values) }
+        for write in held { _ = run(write.sql, values: write.values) }
+        return result
     }
 
     /// For tests: the main connection's `synchronous` setting (1 is NORMAL).
@@ -256,20 +293,23 @@ final class HistoryStore {
         }
     }
 
-    private func run(_ sql: String, _ values: Any...) {
+    @discardableResult
+    private func run(_ sql: String, _ values: Any...) -> Bool {
         run(sql, values: values)
     }
 
-    private func run(_ sql: String, values: [Any]) {
+    @discardableResult
+    private func run(_ sql: String, values: [Any]) -> Bool {
         if heldWrites != nil {
             heldWrites?.append((sql, values))
-            return
+            // Queued writes have not been confirmed by SQLite yet, so never report completion.
+            return false
         }
-        guard db != nil else { return }
+        guard db != nil else { return false }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             NSLog("Lithium: couldn’t write history: %@", String(cString: sqlite3_errmsg(db)))
-            return
+            return false
         }
         defer { sqlite3_finalize(statement) }
         for (index, value) in values.enumerated() {
@@ -283,7 +323,9 @@ final class HistoryStore {
         }
         if sqlite3_step(statement) != SQLITE_DONE {
             NSLog("Lithium: couldn’t write history: %@", String(cString: sqlite3_errmsg(db)))
+            return false
         }
+        return true
     }
 }
 

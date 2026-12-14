@@ -98,10 +98,22 @@ final class Browser {
     private static let passedOnKey = UnsafeRawPointer(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
 
     /// Popovers are the window's child windows and alerts its sheets; menus and drags run the
-    /// event tracking loop until they end.
+    /// event tracking loop until they end. AppKit also attaches visible system child windows
+    /// (such as `NSToolbarFullScreenWindow` in fullscreen and `NSToolTipPanel` for tooltips)
+    /// that are not popovers and must not pin a peeked sidebar open.
     static func hasOpenUI(in window: NSWindow) -> Bool {
-        window.attachedSheet != nil || window.childWindows?.contains(where: \.isVisible) == true
+        window.attachedSheet != nil
+            || window.childWindows?.contains(where: isUserChildWindow) == true
             || RunLoop.main.currentMode == .eventTracking
+    }
+
+    /// Visible child windows that represent user-opened UI (popovers), ignoring AppKit's own
+    /// fullscreen chrome, toolbar surrogates, and tooltip panels.
+    static func isUserChildWindow(_ child: NSWindow) -> Bool {
+        guard child.isVisible else { return false }
+        if child.responds(to: Selector(("_popover"))) { return true }
+        let name = NSStringFromClass(type(of: child))
+        return !name.contains("FullScreen") && !name.contains("ToolTip") && !name.contains("Toolbar")
     }
     private var closedTabs: [ClosedTab] = []
     // Cancelled in deinit, which runs outside the main actor; both are safe to cancel from anywhere.

@@ -573,4 +573,60 @@ struct ExtensionsTests {
         await extensions.updateIfDue()
         #expect(asked == 1, "checked less than a day ago")
     }
+
+    /// MV2 background scripts, options pages, and popups get `/lithium-compat.js` idempotently,
+    /// and a page path pointing outside the extension folder is refused before writing anything.
+    @Test func mv2ScriptsAndHtmlPagesReceiveCompatibilityScript() throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = #"""
+            {"manifest_version": 2, "name": "MV2", "version": "1.0",
+             "background": {"scripts": ["bg.js"]},
+             "options_ui": {"page": "options.html"},
+             "browser_action": {"default_popup": "popup.html"}}
+            """#
+        try Data(manifest.utf8).write(to: folder.appending(path: "manifest.json"))
+        try Data("<!doctype html><html><head><title>Opts</title></head><body></body></html>".utf8).write(to: folder.appending(path: "options.html"))
+        try Data("<!doctype html><script src=\"popup.js\"></script>".utf8).write(to: folder.appending(path: "popup.html"))
+
+        try ExtensionCompatibility.apply(to: folder)
+        let firstOptions = try text(folder.appending(path: "options.html"))
+        let firstPopup = try text(folder.appending(path: "popup.html"))
+        #expect(firstOptions.contains(#"<script src="/lithium-compat.js"></script>"#))
+        let compatPos = try #require(firstPopup.range(of: #"<script src="/lithium-compat.js"></script>"#)?.lowerBound)
+        let popupPos = try #require(firstPopup.range(of: #"<script src="popup.js"></script>"#)?.lowerBound)
+        #expect(compatPos < popupPos, "compat script is injected before the popup's own script")
+        let parsed = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: folder.appending(path: "manifest.json"))) as? [String: Any])
+        #expect((parsed["background"] as? [String: Any])?["scripts"] as? [String] == ["lithium-compat.js", "bg.js"])
+
+        // Idempotent on a second pass.
+        try ExtensionCompatibility.apply(to: folder)
+        #expect(try text(folder.appending(path: "options.html")) == firstOptions)
+        #expect(try text(folder.appending(path: "popup.html")) == firstPopup)
+
+        // Path traversal in options_page is refused.
+        let evil = self.folder()
+        defer { try? FileManager.default.removeItem(at: evil) }
+        try FileManager.default.createDirectory(at: evil, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version": 3, "name": "Bad", "version": "1.0", "options_page": "../escape.html"}"#.utf8).write(to: evil.appending(path: "manifest.json"))
+        #expect(throws: ExtensionCompatibility.OutsideFolder.self) { try ExtensionCompatibility.apply(to: evil) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: evil.path) == ["manifest.json"])
+    }
+
+    /// A broken extension records a load error surfaced in Settings › Extensions.
+    @Test func loadFailureRecordsVisibleErrorMessage() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder.appending(path: id), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: folder.appending(path: "\(id)/manifest.json"))
+        try JSONEncoder().encode([InstalledExtension(id: id, name: "Broken", version: "1.0", isEnabled: true)])
+            .write(to: folder.appending(path: "installed.json"))
+
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        extensions.start()
+        await extensions.waitUntilLoaded()
+        #expect(extensions.contexts[id] == nil)
+        #expect(extensions.errorMessage(for: id)?.isEmpty == false)
+    }
 }

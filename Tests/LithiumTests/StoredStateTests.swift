@@ -165,23 +165,23 @@ struct StoredStateTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set([
-            "a.example": ["notifications": "allow", "camera": "deny"],
-            "b.example": ["camera": "ask", "location": "allow"],
-            "c.example": ["midi": "deny"],
+            "https://a.example": ["notifications": "allow", "camera": "deny"],
+            "https://b.example": ["camera": "ask", "location": "allow"],
+            "https://c.example": ["midi": "deny"],
         ], forKey: "sitePermissions")
 
         let permissions = SitePermissions(defaults: defaults)
-        #expect(permissions.decisions["a.example"] == [.camera: .deny])
-        #expect(permissions.decisions["c.example"] == nil)
-        permissions.set(.allow, for: .microphone, host: "d.example")
-        permissions.set(.allow, for: .camera, host: "b.example")
+        #expect(permissions.decisions["https://a.example"] == [.camera: .deny])
+        #expect(permissions.decisions["https://c.example"] == nil)
+        permissions.set(.allow, for: .microphone, origin: "https://d.example")
+        permissions.set(.allow, for: .camera, origin: "https://b.example")
 
         let saved = defaults.dictionary(forKey: "sitePermissions") as? [String: [String: String]]
         #expect(saved == [
-            "a.example": ["notifications": "allow", "camera": "deny"],
-            "b.example": ["camera": "allow", "location": "allow"],
-            "c.example": ["midi": "deny"],
-            "d.example": ["microphone": "allow"],
+            "https://a.example": ["notifications": "allow", "camera": "deny"],
+            "https://b.example": ["camera": "allow", "location": "allow"],
+            "https://c.example": ["midi": "deny"],
+            "https://d.example": ["microphone": "allow"],
         ])
     }
 

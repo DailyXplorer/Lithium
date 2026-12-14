@@ -3,6 +3,14 @@ import SwiftUI
 struct SiteInfoPanel: View {
     let tab: Tab
 
+    /// Settings hash route for a page's origin, percent-encoded so scheme colons and slashes survive.
+    nonisolated static func settingsSection(for url: URL?, fallbackHost: String) -> String {
+        let permissionOrigin = url.flatMap(SitePermissions.origin(for:)) ?? fallbackHost
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let target = permissionOrigin.addingPercentEncoding(withAllowedCharacters: unreserved) ?? fallbackHost
+        return "site/\(target)"
+    }
+
     var body: some View {
         if let url = tab.url {
             LiveSiteInfo(tab: tab, info: SiteInfo(url: url, loadError: tab.loadError, store: tab.dataStore))
@@ -22,6 +30,7 @@ private struct LiveSiteInfo: View {
 
     var body: some View {
         let url = tab.url
+        let permissionOrigin = url.flatMap(SitePermissions.origin(for:)) ?? info.host
         SiteInfoView(
             host: info.host,
             favicon: tab.favicon,
@@ -29,7 +38,7 @@ private struct LiveSiteInfo: View {
             certificate: info.certificate,
             cookieCount: info.cookieCount,
             canClear: info.hasData && !info.isClearing,
-            permissions: browser.permissions.decisions(for: info.host, privateSession: tab.privateSession, space: tab.siteSpace),
+            permissions: browser.permissions.decisions(for: permissionOrigin, privateSession: tab.privateSession, space: tab.siteSpace),
             protections: Binding(
                 get: { browser.privacy.isEnabled(for: tab.url, privateSession: tab.privateSession, space: tab.siteSpace) },
                 set: { browser.setProtections($0, for: tab) }
@@ -54,7 +63,7 @@ private struct LiveSiteInfo: View {
             },
             onOpenSettings: {
                 dismiss()
-                browser.openSettings(section: "site/\(info.host)")
+                browser.openSettings(section: SiteInfoPanel.settingsSection(for: url, fallbackHost: info.host))
             }
         )
         .task { await info.load() }

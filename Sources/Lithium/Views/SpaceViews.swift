@@ -63,7 +63,7 @@ struct SpaceButton: View {
                 .frame(maxWidth: 28)
                 .frame(height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
                         .fill(Self.fill(palette, isCurrent: isCurrent, isHovered: isHovered))
                 )
                 .contentShape(Rectangle())
@@ -86,6 +86,7 @@ struct SpaceButton: View {
 struct SpaceEditor: View {
     @State var space: Space
     let isNew: Bool
+    var catalog: SpaceIconCatalog? = nil
     let save: (Space) -> Void
     let close: () -> Void
     @FocusState private var isNameFocused: Bool
@@ -93,7 +94,7 @@ struct SpaceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? "New space" : "Edit space")
-                .font(Theme.font(13, .semibold))
+                .font(Theme.heading(15))
             TextField("Name", text: $space.name)
                 .textFieldStyle(.roundedBorder)
                 .focused($isNameFocused)
@@ -105,7 +106,7 @@ struct SpaceEditor: View {
                             .fill(Color(hex: hex))
                             .overlay { Circle().strokeBorder(.primary.opacity(0.15), lineWidth: 1) }
                             .padding(3)
-                            .overlay { Circle().strokeBorder(Color.accentColor, lineWidth: 2).opacity(space.color == hex ? 1 : 0) }
+                            .overlay { Circle().strokeBorder(Color.primary, lineWidth: 2).opacity(space.color == hex ? 1 : 0) }
                             .frame(width: 24, height: 24)
                             .contentShape(Circle())
                     }
@@ -113,7 +114,7 @@ struct SpaceEditor: View {
                     .help(hex)
                 }
             }
-            SpaceIconPicker(icon: $space.icon)
+            SpaceIconPicker(icon: $space.icon, catalog: catalog)
             if isNew {
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle("Separate cookies and logins", isOn: $space.separatesData)
@@ -203,8 +204,8 @@ struct SpaceIconPicker: View {
             SpaceIcon(entry.id, size: 15)
                 .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(icon == entry.id ? Color.accentColor.opacity(0.22) : .primary.opacity(0.05))
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
+                        .fill(icon == entry.id ? Color.primary.opacity(0.16) : .primary.opacity(0.05))
                 )
                 .contentShape(Rectangle())
         }

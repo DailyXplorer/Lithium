@@ -282,7 +282,7 @@ struct CapturePreview: View {
 
     static let colors: KeyValuePairs<String, String> = [
         "#FFFFFF": "White", "#E8E8ED": "Light Gray", "#1D1D1F": "Black",
-        Theme.defaultSidebarHex: "Lavender", "#F4D9CD": "Peach", "#CDE7D6": "Mint",
+        "#D5DAF5": "Lavender", "#F4D9CD": "Peach", "#CDE7D6": "Mint",
     ]
 
     static let inks: KeyValuePairs<String, String> = [
@@ -731,7 +731,7 @@ private struct ToolButton: View {
                 .foregroundStyle(isSelected ? Color.white : Color.primary)
                 .frame(width: 30, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
                         .fill(isSelected ? Color.accentColor : isHovered && isEnabled ? Color.primary.opacity(0.08) : Color.clear)
                 )
                 .contentShape(Rectangle())

@@ -1154,15 +1154,25 @@ final class Tab: NSObject, Identifiable {
         let message = error.localizedDescription
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
-        // A blocked page's explanation is `BlockedPageView`, over this one.
+        // The failed URL still gets the website font override. Inline priority keeps just this
+        // explanation in the interface fonts. BlockedPageView supplies its own explanation.
+        let explanation = blocked == nil ? """
+            <div>
+              <h1 style="font: 600 24px/1.25 'Libre Franklin', sans-serif !important">Can’t open this page</h1>
+              <p style="font: 14px/1.5 'Hubot Sans', sans-serif !important">\(message)</p>
+            </div>
+            """ : ""
         let html = """
             <!doctype html><meta charset="utf-8"><title>\(blocked == nil ? "Can’t open this page" : "Page blocked")</title>
             <style>
-              body { font: 15px "DM Sans", -apple-system, sans-serif; color: #444; display: grid; place-items: center; height: 90vh; margin: 0; }
-              h1 { font-size: 22px; font-weight: 600; color: #111; margin: 0 0 8px; }
-              @media (prefers-color-scheme: dark) { body { background: #1c1c1e; color: #aaa; } h1 { color: #eee; } }
+              \(blocked == nil ? Self.errorFonts : "")
+              :root { color-scheme: light dark; background: light-dark(#fff, #1b1b1b); }
+              body { display: grid; place-items: center; min-height: 90vh; margin: 0 32px; color: light-dark(#474747, #b9b9b9); }
+              div { max-width: 32rem; overflow-wrap: anywhere; }
+              h1 { color: light-dark(#000, #fff); margin: 0 0 8px; }
+              p { margin: 0; }
             </style>
-            \(blocked == nil ? "<div><h1>Can’t open this page</h1><p>\(message)</p></div>" : "")
+            \(explanation)
             """
         isStartingErrorPage = true
         // `loadHTMLString` gets no history entry: the page before would be the current one, Back
@@ -1178,6 +1188,15 @@ final class Tab: NSObject, Identifiable {
         let load = unsafeBitCast(webView.method(for: Self.loadAlternateHTML), to: Load.self)
         load(webView, Self.loadAlternateHTML, html as NSString, url as NSURL, url as NSURL)
     }
+
+    /// An error document keeps the failed site's origin and cannot fetch lithium:// resources.
+    /// Only build these faces after a failed navigation, never for a normal or blocked page.
+    private static let errorFonts = Theme.Face.allCases.compactMap { face -> String? in
+        guard let url = Resources.bundle.url(forResource: face.rawValue, withExtension: "ttf"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        let family = face == .heading ? FontChoice.heading : FontChoice.body
+        return "@font-face { font-family: '\(family)'; font-weight: 200 900; src: url(data:font/ttf;base64,\(data.base64EncodedString())) }"
+    }.joined()
 
     /// Private WebKit (`WKWebViewPrivate`), as Safari's error pages use.
     private static let loadAlternateHTML = Selector(("_loadAlternateHTMLString:baseURL:forUnreachableURL:"))

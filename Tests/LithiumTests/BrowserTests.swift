@@ -859,6 +859,13 @@ struct BrowserTests {
         let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost, userInfo: [NSURLErrorFailingURLErrorKey: url])
         tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
         #expect(await waitUntil(10) { tab.title == "Can’t open this page" })
+        let faces = try await tab.webView.callAsyncJavaScript("""
+            return Promise.all(['h1', 'p'].map(async tag => {
+              const family = getComputedStyle(document.querySelector(tag)).fontFamily.split(',')[0].replace(/"/g, '');
+              return (await document.fonts.load('14px "' + family + '"')).length ? family : 'Unavailable';
+            }));
+            """, contentWorld: .page)
+        #expect(faces as? [String] == ["Libre Franklin", "Hubot Sans"])
         browser.saveNow()
         #expect(browser.history.visits(matching: host).map(\.title) == ["Real"])
         #expect(SessionStore.load().tabs.first { $0.url == url }?.title == "")

@@ -94,7 +94,7 @@ struct TranslateView: View {
         let source = PageTranslator.name(of: state.source)
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Translation").font(Theme.font(15, .semibold))
+                Text("Translation").font(Theme.heading())
                 Text("\(source) to \(PageTranslator.name(of: state.target))").font(Theme.font(12)).foregroundStyle(.secondary)
             }
             switch state.status {

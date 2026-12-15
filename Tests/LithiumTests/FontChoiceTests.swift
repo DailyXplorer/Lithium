@@ -12,7 +12,7 @@ struct FontChoiceTests {
         UserDefaults(suiteName: "FontChoiceTests-\(UUID().uuidString)")!
     }
 
-    /// DM Sans for both by default; websites follow the interface font until given their own.
+    /// Website typography stays independent of the bundled interface pair.
     @Test func websitesFollowTheInterfaceFontUntilGivenTheirOwn() {
         let fonts = FontChoice(defaults: defaults())
         #expect(fonts.interface == nil)
@@ -25,7 +25,10 @@ struct FontChoiceTests {
         #expect(fonts.website == nil)
         #expect(fonts.websiteFamily == "Helvetica Neue")
         fonts.setInterface("DM Sans")
-        #expect(fonts.interface == nil, "DM Sans is the default, not a choice")
+        #expect(fonts.interface == "DM Sans")
+        fonts.setInterface("Hubot Sans")
+        #expect(fonts.interface == nil)
+        #expect(fonts.websiteFamily == "DM Sans")
     }
 
     @Test func choicesAreKept() {
@@ -85,6 +88,18 @@ struct FontChoiceTests {
         #expect(Theme.nsFont(15)?.pointSize == 15)
     }
 
+    @Test func bundledFacesAreDistinctEvenAtTheSameSizeAndWeight() throws {
+        Theme.registerFonts()
+        let body = try #require(Theme.nsFont(17, .semibold))
+        let title = try #require(Theme.nsFont(17, .semibold, face: .heading))
+        #expect(body.familyName == "Hubot Sans")
+        #expect(title.familyName == "Libre Franklin")
+        #expect(Theme.nsFont(17, .semibold) === body)
+        #expect(Theme.nsFont(17, .semibold, face: .heading) === title)
+        let regular = try #require(Theme.nsFont(17))
+        #expect(NSFontManager.shared.weight(of: body) > NSFontManager.shared.weight(of: regular))
+    }
+
     @Test func settingsListsTheMacsFamiliesAfterDMSans() {
         let families = FontChoice.families()
         #expect(families.first == "DM Sans")
@@ -95,6 +110,6 @@ struct FontChoiceTests {
 
     @Test func lithiumsPagesTakeTheInterfaceFont() {
         #expect(InternalSchemeHandler.interfaceFontCSS(nil).isEmpty)
-        #expect(InternalSchemeHandler.interfaceFontCSS("Georgia").contains(#"font-family: "Georgia", "DM Sans""#))
+        #expect(InternalSchemeHandler.interfaceFontCSS("Georgia").contains(#"--body: "Georgia", "Hubot Sans""#))
     }
 }

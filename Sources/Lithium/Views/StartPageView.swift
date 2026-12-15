@@ -66,13 +66,13 @@ struct LithiumGradient: View {
     }
 
     private static let light = [
-        "#D5DAF5", "#E6DDF6", "#F6DDE4",
-        "#D8ECF3", "#EEEAF8", "#F7E7D4",
-        "#DDEFE3", "#E2E5F6", "#F3E1EA",
+        "#F1F1F1", "#E3E9F7", "#C6D9FB",
+        "#E3F3EF", "#FCFAF8", "#E4DCF6",
+        "#C6E6E3", "#FAE8DB", "#F6D4D4",
     ]
     private static let dark = [
-        "#1D2036", "#282342", "#35223A",
-        "#18293A", "#22233A", "#372A2A",
-        "#172B27", "#1E2138", "#2E1F32",
+        "#1B1B1B", "#212534", "#253C5A",
+        "#172C2B", "#232325", "#352B46",
+        "#28413C", "#362A25", "#482730",
     ]
 }

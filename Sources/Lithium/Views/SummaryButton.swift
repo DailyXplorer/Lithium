@@ -29,7 +29,7 @@ private struct SummaryPanel: View {
         let state = summaries.state(for: tab)
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Summary").font(Theme.font(15, .semibold))
+                Text("Summary").font(Theme.heading())
                 Text(subtitle(state)).font(Theme.font(12)).foregroundStyle(.secondary).lineLimit(1)
             }
             if let reason = summaries.unavailableReason {

@@ -13,11 +13,13 @@ struct BrowserView: View {
     @Environment(BrowserWindow.self) private var window
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(Preference.sidebarStyle) private var style = SidebarStyle.solid
-    @AppStorage(Preference.sidebarColor) private var settingsColorHex = Theme.defaultSidebarHex
+    @AppStorage(Preference.sidebarColor) private var settingsColorHex: String?
     @State private var tabHover = TabHover()
     @State private var showsSidebarPeek = false
 
-    private var colorHex: String { window.currentSpace.color ?? settingsColorHex }
+    private var colorHex: String {
+        Theme.sidebarHex(space: window.currentSpace.color, custom: settingsColorHex, scheme: colorScheme)
+    }
 
     var body: some View {
         let palette = SidebarPalette(style: style, colorHex: colorHex, scheme: colorScheme)
@@ -152,7 +154,7 @@ struct ContentCard: View {
         .background { card.fill(Color(nsColor: .textBackgroundColor)).shadow(color: .black.opacity(0.14), radius: 1.5, y: 0.5) }
     }
 
-    private var card: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
+    private var card: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous) }
 }
 
 /// Hosts the tab's WKWebView or PDF viewer. Swapping the subview (instead of rebuilding) keeps

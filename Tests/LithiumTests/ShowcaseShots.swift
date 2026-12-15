@@ -99,11 +99,23 @@ struct ShowcaseShots {
         try save("split-view", try await picture(of: window), isDark: false)
         browser.exitSplit(of: essay)
 
-        // At night, on a dark sidebar, with the badge of the app's own screenshots.
-        defer { UserDefaults.standard.removeObject(forKey: Preference.sidebarColor) }
-        UserDefaults.standard.set("#2B2D42", forKey: Preference.sidebarColor)
+        // A public site's consent sheet can hide the entire dark page. Show Lithium's own
+        // controls instead, with the same window and profile in both appearances.
+        let settings = browser.newTab(url: Internal.settingsURL)
+        let ready = "document.querySelector('#interface-font')?.options.length > 1"
+        for _ in 0..<150 {
+            if (try? await settings.webView.evaluateJavaScript(ready) as? Bool) == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(try await settings.webView.evaluateJavaScript(ready) as? Bool == true)
+        // WebKit can pause CSS transitions indefinitely on a window with no screen.
+        _ = try await settings.webView.evaluateJavaScript("""
+            document.head.append(Object.assign(document.createElement('style'), {
+              textContent: '*, *::after { transition: none !important }'
+            }))
+            """)
+        try save("settings-light", try await picture(of: window), isDark: false)
         window.appearance = NSAppearance(named: .darkAqua)
-        browser.select(music)
         try save("window-dark", try await picture(of: window), isDark: true, badge: true)
     }
 
@@ -199,7 +211,7 @@ struct ShowcaseShots {
             // Saved and restored on the bitmap's own context: the clip of one page must not stay for the next.
             NSGraphicsContext.current = context
             context.saveGraphicsState()
-            NSBezierPath(roundedRect: place, xRadius: 9, yRadius: 9).addClip()
+            NSBezierPath(roundedRect: place, xRadius: Theme.containerRadius, yRadius: Theme.containerRadius).addClip()
             image.draw(in: place)
             context.restoreGraphicsState()
         }

@@ -7,7 +7,7 @@ struct AgentActingOverlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: 2)
             HStack(spacing: 6) {
                 Icon(.robotFill, size: 12)

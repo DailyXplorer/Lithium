@@ -3,7 +3,7 @@ import NaturalLanguage
 
 /// Rule-based tidying of page titles: removes notification counters and the site's own name.
 enum TitleCleaner {
-    /// Fits a 240 pt sidebar row in DM Sans 13 (measured); shorter titles are left to the rules.
+    /// Short titles stay with the rules. Space left in the row varies with the user's font and badges.
     static let shortEnough = 22
 
     private static let separators = [" - ", " – ", " — ", " | ", " · ", " • ", " :: "]

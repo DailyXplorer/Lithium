@@ -927,7 +927,7 @@ struct ReaderSnapshotTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         Theme.registerFonts()
         for isDark in [false, true] {
-            let palette = SidebarPalette(style: .solid, colorHex: Theme.defaultSidebarHex, scheme: isDark ? .dark : .light)
+            let palette = SidebarPalette(style: .solid, colorHex: isDark ? Theme.darkSidebarHex : Theme.defaultSidebarHex, scheme: isDark ? .dark : .light)
             let name = isDark ? "dark" : "light"
             for isReading in [false, true] {
                 let bar = HStack(spacing: 4) {
@@ -939,8 +939,8 @@ struct ReaderSnapshotTests {
                 .font(Theme.font(13))
                 .padding(.leading, 4)
                 .padding(.trailing, 10)
-                .frame(width: 420, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.field))
+                .frame(width: 420, height: 38)
+                .background(RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous).fill(palette.surface))
                 .padding(12)
                 .environment(\.sidebarPalette, palette)
                 try render(bar, isDark: isDark).write(to: directory.appending(path: "reader-button-\(isReading ? "on" : "off")-\(name).png"))

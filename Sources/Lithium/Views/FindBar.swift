@@ -40,8 +40,8 @@ struct FindBar: View {
         .padding(.trailing, 6)
         .frame(maxWidth: 360)
         .frame(height: 40)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous).strokeBorder(.primary.opacity(0.08)))
         .shadow(color: .black.opacity(0.07), radius: 8, y: 3)
         .onAppear {
             text = find.query

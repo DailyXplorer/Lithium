@@ -5,21 +5,22 @@
 <title>History</title>
 <link rel="stylesheet" href="lithium://pages/style.css">
 <style>
-  .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
+  .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .search { position: relative; margin: 28px 0 8px; }
-  .search .icon { position: absolute; left: 0; top: 14px; color: var(--faint); }
-  .day { margin-top: 36px; }
-  .visit { display: flex; align-items: center; gap: 14px; padding: 10px 8px; margin: 0 -8px; border-radius: 9px; transition: background .12s; }
+  .search .icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--faint); }
+  .day { margin-top: 28px; }
+  #query { padding-left: 42px; }
+  .visit { display: flex; align-items: center; gap: 14px; padding: 10px 8px; margin: 0 -8px; border-radius: var(--radius-element); transition: background .12s; }
   .visit:hover { background: var(--hover); }
   .visit .favicon { width: 18px; height: 18px; border-radius: 4px; flex: none; display: grid; place-items: center;
     font-size: 11px; font-weight: 650; color: var(--muted); background: var(--hover); overflow: hidden; }
   .visit .favicon img { width: 100%; height: 100%; }
   .visit .text { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 10px; }
   .visit .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .visit .host { color: var(--faint); font-size: 13px; white-space: nowrap; }
+  .visit .host { max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 13px; white-space: nowrap; }
   .visit time { color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
   .visit .remove { opacity: 0; border: 0; background: none; cursor: pointer; color: var(--muted); padding: 2px; border-radius: 6px; }
-  .visit:hover .remove { opacity: 1; }
+  .visit:is(:hover, :focus-within) .remove { opacity: 1; }
   .visit .remove:hover { color: var(--danger); }
   #status { margin-top: 12px; }
   #status.error { color: var(--danger); }

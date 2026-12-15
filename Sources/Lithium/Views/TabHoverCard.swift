@@ -189,7 +189,7 @@ struct TabHoverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
-                .font(Theme.font(12.5, .semibold))
+                .font(Theme.heading(13))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             if !host.isEmpty {
@@ -233,7 +233,7 @@ struct TabHoverCard: View {
         .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
     }
 
-    private var card: RoundedRectangle { RoundedRectangle(cornerRadius: 10, style: .continuous) }
+    private var card: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous) }
 
     private func line(_ label: String, _ value: String) -> some View {
         HStack {

@@ -192,6 +192,34 @@ struct SettingsControlsTests {
         }
     }
 
+    @Test func fontsLoadAndPermissionsFitTheNarrowestPage() async throws {
+        let configuration = WKWebViewConfiguration()
+        InternalSchemeHandler.shared.install(on: configuration)
+        configuration.userContentController.addScriptMessageHandler(SampleBridge(), contentWorld: .page, name: InternalBridge.name)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 760 - Layout.sidebarWidth - Layout.margin, height: 700), configuration: configuration)
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.load(URLRequest(url: URL(string: "lithium://settings#permissions")!))
+        try await loaded.wait()
+        try #require(await poll(15) {
+            (try? await webView.evaluateJavaScript("document.querySelectorAll('#permission-list select').length === 8") as? Bool) == true
+        })
+        let problems = try await webView.callAsyncJavaScript("""
+            const issues = [];
+            for (const [selector, family] of [['body', 'Hubot Sans'], ['#permissions h2', 'Libre Franklin']]) {
+              const actual = getComputedStyle(document.querySelector(selector)).fontFamily.split(',')[0].replace(/"/g, '');
+              if (actual !== family || !(await document.fonts.load('14px "' + family + '"')).length) issues.push(family);
+            }
+            const main = document.querySelector('main');
+            if (main.scrollWidth > main.clientWidth) issues.push('Permissions overflow');
+            for (const field of document.querySelectorAll('#permission-list select')) {
+              if (!field.offsetWidth || field.getBoundingClientRect().right > innerWidth) issues.push('Missing control');
+            }
+            return issues;
+            """, contentWorld: .page)
+        #expect(problems as? [String] == [])
+    }
+
     /// Answers like `SampleBridge`, slowly, and counts the sidebar colors it is sent.
     @MainActor
     private final class SlowBridge: NSObject, WKScriptMessageHandlerWithReply {

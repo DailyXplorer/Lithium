@@ -48,7 +48,7 @@ private struct ExtensionsList: View {
         let _ = extensions.actionsRevision
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Extensions").font(Theme.font(15, .semibold))
+                Text("Extensions").font(Theme.heading())
                 if tab?.url?.scheme?.hasPrefix("http") == true, let host = Privacy.siteHost(tab?.url) {
                     Text(host).font(Theme.font(12)).foregroundStyle(.secondary)
                 }

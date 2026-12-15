@@ -117,7 +117,7 @@ struct SiteInfoView: View {
                 Favicon(image: favicon, fallback: host, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host)
-                        .font(Theme.font(15, .semibold))
+                        .font(Theme.heading())
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if connection == .secure {
@@ -168,7 +168,7 @@ struct SiteInfoView: View {
             Button(action: onOpenSettings) {
                 Text("Site settings…")
                     .frame(maxWidth: .infinity, minHeight: 28)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.07)))
+                    .background(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous).fill(.primary.opacity(0.07)))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

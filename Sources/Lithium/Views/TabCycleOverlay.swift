@@ -44,15 +44,15 @@ struct TabCycleOverlay: View {
                 .padding(.horizontal, 10)
                 .frame(height: 32)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(index == highlighted ? Color.accentColor.opacity(0.14) : .clear)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
+                        .fill(index == highlighted ? Color.primary.opacity(0.1) : .clear)
                 )
             }
         }
         .padding(6)
         .frame(width: 360)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous).strokeBorder(.primary.opacity(0.08)))
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         .font(Theme.font(13))
         .foregroundStyle(.primary)

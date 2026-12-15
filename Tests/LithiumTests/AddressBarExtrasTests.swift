@@ -129,7 +129,7 @@ struct AddressBarSnapshotTests {
         Theme.registerFonts()
         for isDark in [false, true] {
             let scheme: ColorScheme = isDark ? .dark : .light
-            let palette = SidebarPalette(style: .solid, colorHex: Theme.defaultSidebarHex, scheme: scheme)
+            let palette = SidebarPalette(style: .solid, colorHex: isDark ? Theme.darkSidebarHex : Theme.defaultSidebarHex, scheme: scheme)
             let bar = HStack(spacing: 4) {
                 Icon(.lock, size: 15).opacity(0.6).frame(width: 22, height: 22)
                 Text("example.com").frame(maxWidth: .infinity)
@@ -138,8 +138,8 @@ struct AddressBarSnapshotTests {
             .font(Theme.font(13))
             .padding(.leading, 4)
             .padding(.trailing, 10)
-            .frame(width: 420, height: 28)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.field))
+            .frame(width: 420, height: 38)
+            .background(RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous).fill(palette.surface))
             .padding(12)
             .environment(\.sidebarPalette, palette)
             let name = isDark ? "dark" : "light"

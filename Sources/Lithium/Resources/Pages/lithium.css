@@ -1,76 +1,85 @@
-/* Shared look of Lithium's internal pages: text sits on the page itself, groups are set apart
-   by hairlines and space, never by floating cards or drop shadows. */
+/* Astryx Neutral 0.7.25, adapted to the same desktop metrics as the native controls.
+   All three pages load their faces locally, including offline and on a clean Mac. */
+@font-face { font-family: "Hubot Sans"; src: url(lithium://pages/font/HubotSans.ttf) format("truetype"); font-weight: 200 900; }
+@font-face { font-family: "Libre Franklin"; src: url(lithium://pages/font/LibreFranklin.ttf) format("truetype"); font-weight: 100 900; }
 @font-face { font-family: "DM Sans"; src: url(lithium://pages/font/DMSans.woff2) format("woff2"); font-weight: 100 1000; }
 
 :root {
-  --bg: #FFFFFF; --ink: #15161F; --muted: #6A6C7E; --faint: #A0A2B3; --line: rgba(21, 22, 31, .08);
-  --hover: rgba(21, 22, 31, .04); --switch-off: rgba(21, 22, 31, .22); --accent: #5B6CF0; --accent-soft: rgba(91, 108, 240, .10); --danger: #D33A4A;
   color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17171F; --ink: #ECECF4; --muted: #9C9EB3; --faint: #686A80; --line: rgba(236, 236, 244, .09);
-    --hover: rgba(236, 236, 244, .05); --switch-off: rgba(236, 236, 244, .28); --accent: #8C99FF; --accent-soft: rgba(140, 153, 255, .14); --danger: #FF6B78;
-  }
+  --body: "Hubot Sans", sans-serif; --heading: "Libre Franklin", sans-serif;
+  --bg: light-dark(#fff, #1b1b1b); --surface: light-dark(#fff, #262626);
+  --muted-bg: light-dark(#f1f1f1, #262626); --ink: light-dark(#000, #fff);
+  --muted: light-dark(#474747, #b9b9b9); --faint: light-dark(#656565, #9e9e9e);
+  --line: light-dark(#00000014, #ffffff1a); --edge: light-dark(#d4d4d4, #525252);
+  --hover: light-dark(#0000000d, #ffffff0d); --switch-off: light-dark(#848484, #777);
+  --accent: light-dark(#1b1b1b, #f1f1f1); --on-accent: light-dark(#fff, #111);
+  --danger: light-dark(#c0262c, #ffaea7); --focus: light-dark(#0067ce, #a1caff);
+  --radius-inner: 6px; --radius-element: 10px; --radius-container: 12px; --control-height: 38px;
 }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body {
-  font: 14px/1.5 "DM Sans", -apple-system, sans-serif; font-optical-sizing: auto;
+  font: 14px/1.5 var(--body);
   background: var(--bg); color: var(--ink); display: flex; -webkit-font-smoothing: antialiased;
 }
+h1, h2, h3, .about .name { font-family: var(--heading); line-height: 1.25; text-wrap: balance; }
 button, input, select { font: inherit; color: inherit; }
+:is(button, a, summary, select, input[type=color]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 a { color: inherit; text-decoration: none; }
 
 .icon { width: 18px; height: 18px; flex: none; background: currentColor;
   -webkit-mask: var(--src) center / contain no-repeat; mask: var(--src) center / contain no-repeat; }
 
 /* Navigation */
-nav { width: 244px; flex: none; padding: 32px 16px; position: sticky; top: 0; height: 100vh; border-right: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: 12px; padding: 0 10px 26px; }
+nav { width: 224px; flex: none; padding: 28px 12px; background: var(--muted-bg); overflow-y: auto; position: sticky; top: 0; height: 100vh; border-right: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 24px; }
 .brand img { width: 34px; height: 34px; }
-.brand h1 { font-size: 19px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
-nav a { display: flex; align-items: center; gap: 12px; padding: 8px 12px; margin: 1px 0; border-radius: 9px;
+.brand h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+nav a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin: 2px 0; border-radius: var(--radius-element);
   color: var(--muted); font-weight: 500; transition: background .12s, color .12s; }
 nav a:hover { background: var(--hover); color: var(--ink); }
-nav a.active { background: var(--accent-soft); color: var(--accent); }
+nav a.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+nav a[href="lithium://history"] { margin-top: 16px; }
 
 /* Content */
-main { flex: 1; min-width: 0; padding: 48px 56px 80px; overflow-y: auto; height: 100vh; }
-.page { max-width: 660px; animation: enter .2s ease-out; }
-@keyframes enter { from { opacity: 0; transform: translateY(3px); } }
-h2 { font-size: 30px; font-weight: 650; letter-spacing: -.02em; margin: 0 0 6px; }
-.lead { color: var(--muted); margin: 0 0 8px; font-size: 15px; }
-h3 { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin: 44px 0 6px; }
+main { flex: 1; min-width: 0; scroll-padding-top: 36px; padding: 36px clamp(24px, 5vw, 64px) 72px; overflow-y: auto; height: 100vh; }
+.page { max-width: 700px; margin-inline: auto; }
+h2 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0 0 8px; }
+.lead { color: var(--muted); margin: 0 0 8px; font-size: 14px; text-wrap: pretty; }
+h3 { font-size: 17px; font-weight: 650; letter-spacing: -.015em; margin: 32px 0 4px; }
 
-.row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 0; border-top: 1px solid var(--line); }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 15px 0; border-top: 1px solid var(--line); }
 h3 + .row, .rows > .row:first-child { border-top: 0; }
-.row .title { font-weight: 550; }
+.row .title { font-weight: 550; overflow-wrap: anywhere; }
 .hint { color: var(--muted); font-size: 13px; margin-top: 2px; }
-.row.choice { cursor: pointer; }
-.row.choice:hover .title { color: var(--accent); }
+.row.choice { width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); background: none; cursor: pointer; }
+.row.choice:first-child { border-top: 0; }
+.row.choice:hover .title { text-decoration: underline; text-underline-offset: 3px; }
 .radio { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--faint); flex: none; transition: border .12s; }
 .on .radio { border: 5.5px solid var(--accent); }
 
 /* Controls */
 /* Never squeezed: a label wrapping onto two lines makes its pill taller than the others. A row
    too narrow for its label and the control puts the control under the label instead. */
-.segmented { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 9px; border: 1px solid var(--line); }
-.segmented button { border: 0; background: none; padding: 5px 14px; border-radius: 7px; cursor: pointer; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.segmented { display: inline-flex; flex: none; gap: 2px; height: var(--control-height); padding: 3px; border-radius: var(--radius-element); border: 1px solid var(--edge); background: var(--muted-bg); }
+.segmented button { border: 0; background: none; padding: 4px 12px; border-radius: var(--radius-inner); cursor: pointer; color: var(--muted); font-weight: 500; white-space: nowrap; }
 .row:has(> .segmented) { flex-wrap: wrap; row-gap: 10px; }
 .row:has(> .segmented) > :first-child { flex: 1 1 160px; }
-.segmented button.on { background: var(--accent-soft); color: var(--accent); }
+.segmented button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px #0002, 0 0 0 1px var(--line); }
+@media (prefers-color-scheme: dark) { .segmented button.on { background: #474747; } }
 .segmented button:not(.on):hover { color: var(--ink); }
 
-.button { border: 1px solid var(--line); background: none; padding: 7px 14px; border-radius: 9px; cursor: pointer; font-weight: 550; white-space: nowrap; transition: background .12s; }
+.button { min-height: var(--control-height); border: 1px solid var(--edge); background: var(--surface); padding: 7px 14px; border-radius: var(--radius-element); cursor: pointer; font-weight: 550; white-space: nowrap; transition: background .12s; }
 .button:hover { background: var(--hover); }
-.button.accent { color: var(--accent); border-color: transparent; background: var(--accent-soft); }
+.button.accent { color: var(--on-accent); border-color: transparent; background: var(--accent); }
+.button.accent:hover:not(:disabled) { opacity: .88; }
 .button.danger { color: var(--danger); }
 .button:disabled { opacity: .5; cursor: default; }
 
-.swatches { display: flex; gap: 10px; align-items: center; }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
+.swatch.automatic { background: linear-gradient(135deg, #f1f1f1 50%, #1b1b1b 50%); }
 .swatch.on { outline: 2px solid var(--accent); outline-offset: 3px; }
 /* A colour well is a swatch too; the custom one wears a rainbow ring, like macOS's. */
 input[type=color] { -webkit-appearance: none; appearance: none; width: 24px; height: 24px; border: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
@@ -80,43 +89,47 @@ input[type=color].custom { padding: 3px; background: conic-gradient(#F25C54, #F7
 input[type=color].custom::-webkit-color-swatch { box-shadow: 0 0 0 1.5px var(--bg); }
 
 /* On/off switch */
-.switch { position: relative; width: 38px; height: 22px; flex: none; }
+.switch { position: relative; width: 40px; height: 24px; flex: none; }
 .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--switch-off); transition: background .15s; pointer-events: none; }
-.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform .15s; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform .15s; }
 .switch input:checked + span { background: var(--accent); }
-.switch input:checked + span::after { transform: translateX(16px); }
-.switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-.status { display: inline-flex; align-items: center; gap: 8px; }
+.switch input:checked + span::after { transform: translateX(16px); background: var(--on-accent); }
+.switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+.status:not([hidden]) { display: inline-flex; align-items: center; gap: 8px; }
 .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .status.ready::before { background: #2FA36B; }
 
-/* A select can't draw a ::after, so the caret sits on a .select wrapper. 37px is set outright
+/* A select can't draw a ::after, so the caret sits on a .select wrapper. Height is set explicitly
    since WebKit doesn't size a select or a text field by its line height. */
 .select { position: relative; display: inline-flex; flex: none; }
 .select::after { content: ""; position: absolute; right: 12px; top: 50%; width: 12px; height: 12px; margin-top: -6px;
   background: var(--muted); pointer-events: none;
   -webkit-mask: url(lithium://pages/icon/caret-down) center / contain no-repeat; mask: url(lithium://pages/icon/caret-down) center / contain no-repeat; }
-select { -webkit-appearance: none; appearance: none; border: 1px solid var(--line); border-radius: 9px; height: 37px; padding: 0 32px 0 14px;
+select { -webkit-appearance: none; appearance: none; border: 1px solid var(--edge); border-radius: var(--radius-element); height: var(--control-height); padding: 0 32px 0 14px;
   background: none; font-weight: 500; cursor: pointer; transition: background .12s; }
 select:hover:not(:disabled) { background: var(--hover); }
 select:disabled, .select:has(select:disabled)::after { opacity: .5; cursor: default; }
 
-input[type=text] { border: 1px solid var(--line); border-radius: 9px; height: 37px; padding: 0 12px; background: none; outline: none; transition: border-color .12s; }
+input[type=text] { border: 1px solid var(--edge); border-radius: var(--radius-element); height: var(--control-height); padding: 0 12px; background: none; outline: none; transition: border-color .12s; }
 input[type=text]:focus { border-color: var(--accent); }
 
-/* One keyboard focus ring for every control, the switch's. */
-:is(.button, .segmented button, select, .swatch, input[type=color]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-input[type=search] { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: none; padding: 12px 0 12px 30px; font-size: 16px; outline: none; transition: border .12s; }
-input[type=search]:focus { border-color: var(--accent); }
+input[type=search] { width: 100%; border: 1px solid var(--edge); border-radius: var(--radius-container); background: var(--muted-bg); padding: 12px 14px; font-size: 14px; outline: none; transition: border .12s; }
+input[type=search]:focus, input[type=text]:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 
-.empty { color: var(--muted); padding: 16px 0; }
+.empty { color: var(--muted); padding: 15px 0; }
 .spin { width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(1turn); } }
 
 @media (max-width: 760px) {
   nav { width: 68px; padding: 28px 10px; }
+  .brand { justify-content: center; padding-inline: 0; }
   nav a span, .brand h1 { display: none; }
   nav a { justify-content: center; }
-  main { padding: 32px 24px; }
+  main { scroll-padding-top: 32px; padding: 32px 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::after, *::before { transition: none !important; }
+  .spin { animation: none; }
 }

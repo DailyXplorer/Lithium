@@ -53,7 +53,7 @@ struct AgentPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Agents").font(Theme.font(15, .semibold))
+                Text("Agents").font(Theme.heading())
                 Text(AgentStatus.text(agent)).font(Theme.font(12)).foregroundStyle(.secondary)
             }
             ForEach(challenges, id: \.tab.id) { item in

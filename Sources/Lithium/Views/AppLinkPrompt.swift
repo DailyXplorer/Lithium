@@ -14,7 +14,7 @@ struct AppLinkPrompt: View {
                 .resizable()
                 .frame(width: 20, height: 20)
             Text("Open \(request.appName)?")
-                .fontWeight(.semibold)
+                .font(Theme.heading(13))
                 .lineLimit(1)
             if request.canRemember {
                 Toggle("Always allow \(request.host) to open these links", isOn: $always)

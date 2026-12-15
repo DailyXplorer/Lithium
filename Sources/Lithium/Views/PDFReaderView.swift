@@ -140,7 +140,7 @@ private struct ZoomMenu: View {
             Text("\(Int((reader.scale * 100).rounded()))%")
                 .monospacedDigit()
                 .frame(minWidth: 48, minHeight: 28)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(isHovered ? 0.06 : 0)))
+                .background(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous).fill(Color.primary.opacity(isHovered ? 0.06 : 0)))
                 .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -189,7 +189,7 @@ private struct PDFButton: View {
             Icon(icon, size: 16)
                 .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
                         .fill(Color.primary.opacity(isOn ? 0.09 : isHovered && isEnabled ? 0.06 : 0))
                 )
                 .contentShape(Rectangle())
@@ -357,7 +357,7 @@ private struct PasswordPrompt: View {
     var body: some View {
         VStack(spacing: 12) {
             Icon(.lock, size: 26).opacity(0.6)
-            Text("This PDF is protected").font(Theme.font(15, .semibold))
+            Text("This PDF is protected").font(Theme.heading())
             SecureField("Password", text: $password)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
@@ -373,7 +373,7 @@ private struct PasswordPrompt: View {
         }
         .padding(24)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
                 .fill(Color(nsColor: .textBackgroundColor))
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
         )

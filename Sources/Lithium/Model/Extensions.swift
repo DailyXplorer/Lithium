@@ -742,7 +742,9 @@ extension Extensions: WKWebExtensionControllerDelegate {
             }
             var host: NativeMessaging.Host?
             do {
-                host = try startHost(applicationIdentifier, for: extensionContext.uniqueIdentifier, onMessage: { reply in
+                let id = extensionContext.uniqueIdentifier
+                let executable = try NativeMessaging.executable(of: applicationIdentifier ?? "", for: id, in: nativeHostFolders)
+                host = try startHost(executable, for: id, onMessage: { reply in
                     finish(.success(Reply(value: reply)))
                     host?.stop()
                 }, onExit: { finish(.failure($0)) })
@@ -760,8 +762,18 @@ extension Extensions: WKWebExtensionControllerDelegate {
         connectUsing port: WKWebExtension.MessagePort,
         for extensionContext: WKWebExtensionContext
     ) async throws {
-        if port.applicationIdentifier == Self.idleHost { return listenForIdle(on: port, for: extensionContext.uniqueIdentifier) }
-        let host = try startHost(port.applicationIdentifier, for: extensionContext.uniqueIdentifier, onMessage: { message in
+        let id = extensionContext.uniqueIdentifier
+        let name = port.applicationIdentifier ?? ""
+        if name == Self.idleHost { return listenForIdle(on: port, for: id) }
+        guard let executable = try NativeMessaging.registeredExecutable(of: name, for: id, in: nativeHostFolders) else {
+            // Throwing here leaves a permanent extension error for a missing companion.
+            // Let WebKit finish connecting so the extension receives the disconnect event.
+            DispatchQueue.main.async {
+                if !port.isDisconnected { port.disconnect(throwing: NativeMessaging.HostError.notFound) }
+            }
+            return
+        }
+        let host = try startHost(executable, for: id, onMessage: { message in
             port.sendMessage(message) { _ in }
         }, onExit: { error in
             if !port.isDisconnected { port.disconnect(throwing: error) }
@@ -814,12 +826,12 @@ extension Extensions: WKWebExtensionControllerDelegate {
 
     /// The host holds the port its messages go to until it ends; the port only points back at it.
     private func startHost(
-        _ name: String?,
+        _ executable: URL,
         for id: String,
         onMessage: @escaping (Any) -> Void,
         onExit: @escaping (NativeMessaging.HostError) -> Void
     ) throws -> NativeMessaging.Host {
-        let host = NativeMessaging.Host(executable: try NativeMessaging.executable(of: name ?? "", for: id, in: nativeHostFolders), extensionID: id)
+        let host = NativeMessaging.Host(executable: executable, extensionID: id)
         host.onMessage = onMessage
         host.onExit = { [weak self, unowned host] error in
             self?.nativeHosts[id]?.removeAll { $0 === host }

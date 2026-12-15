@@ -26,19 +26,32 @@ enum NativeMessaging {
         }
     }
 
-    /// As in Chrome, the first manifest found decides, and it must list the extension.
     static func executable(of name: String, for id: String, in folders: [URL] = folders) throws -> URL {
+        guard let executable = try registeredExecutable(of: name, for: id, in: folders) else { throw HostError.notFound }
+        return executable
+    }
+
+    /// Only an absent registration is a normal result when an extension probes for a companion.
+    /// The first manifest found decides, even when it is malformed or refuses the extension.
+    static func registeredExecutable(of name: String, for id: String, in folders: [URL]) throws -> URL? {
         // Chrome's rule for names, which also keeps one from leading out of the folders.
         guard name.range(of: #"^([a-z0-9_]+\.)*[a-z0-9_]+$"#, options: .regularExpression) != nil else { throw HostError.notFound }
         for folder in folders {
-            guard let data = try? Data(contentsOf: folder.appending(path: "\(name).json")) else { continue }
+            let data: Data
+            do {
+                data = try Data(contentsOf: folder.appending(path: "\(name).json"))
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            } catch {
+                throw HostError.notFound
+            }
             guard let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   manifest["name"] as? String == name, manifest["type"] as? String == "stdio",
                   let path = manifest["path"] as? String, path.hasPrefix("/") else { throw HostError.notFound }
             guard (manifest["allowed_origins"] as? [String] ?? []).contains(origin(of: id)) else { throw HostError.forbidden }
             return URL(fileURLWithPath: path)
         }
-        throw HostError.notFound
+        return nil
     }
 
     /// Lithium's extension ids are their Chrome Web Store ids, so hosts know them by Chrome's origin.

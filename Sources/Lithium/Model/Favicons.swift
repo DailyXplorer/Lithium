@@ -225,7 +225,9 @@ final class Favicons {
             let isVector = link[3].contains("svg") || url.pathExtension.lowercased() == "svg"
             return Candidate(url: url, size: Self.size(sizes: link[1], rel: link[2]), isVector: isVector, isTouchIcon: link[2].contains("apple-touch-icon"))
         }
-        if let fallback = URL(string: "/favicon.ico", relativeTo: page)?.absoluteURL {
+        // The in-page decoder retries failed downloads. Guessing a path inside an extension
+        // makes WebKit report a missing file against an otherwise valid package.
+        if let fallback = URL(string: "/favicon.ico", relativeTo: page)?.absoluteURL, Self.isFetchable(fallback) {
             candidates.append(Candidate(url: fallback, size: 32, isVector: false, isTouchIcon: false))
         }
 

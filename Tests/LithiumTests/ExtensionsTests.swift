@@ -492,6 +492,30 @@ struct ExtensionsTests {
         #expect(!FileManager.default.fileExists(atPath: manifest))
     }
 
+    @Test func optionsWithoutAFaviconStayFreeOfLoadErrors() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        let manifest = #"""
+            {"manifest_version": 3, "name": "Tiny", "description": "Options test", "version": "1.0",
+             "options_ui": {"page": "options.html"}}
+            """#
+        try await extensions.install(archive: try archive(manifest: manifest, files: [
+            "options.html": "<!doctype html><title>Options</title>"
+        ]), id: id)
+        let url = try #require(extensions.optionsURL(for: id))
+        let configuration = try #require(extensions.configuration(for: url))
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        let load = PageLoad()
+        view.navigationDelegate = load
+        view.load(URLRequest(url: url))
+        try await load.wait()
+        try #require(extensions.errorMessage(for: id) == nil)
+        let favicons = Favicons(folder: folder.appending(path: "icons"))
+        #expect(await favicons.favicon(for: view) == nil)
+        #expect(extensions.errorMessage(for: id) == nil)
+    }
+
     /// Settings showed no icon for a turned-off extension: it has no context to draw one from.
     @Test func aTurnedOffExtensionKeepsItsIcon() async throws {
         let folder = folder()

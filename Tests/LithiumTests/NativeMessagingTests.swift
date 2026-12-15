@@ -74,6 +74,10 @@ struct NativeMessagingTests {
         try JSONSerialization.data(withJSONObject: ["name": "com.example.app", "type": "stdio", "path": "relative/host", "allowed_origins": [NativeMessaging.origin(of: id)]])
             .write(to: first.appending(path: "com.example.app.json"))
         #expect(throws: NativeMessaging.HostError.notFound) { try NativeMessaging.executable(of: "com.example.app", for: id, in: [first, second]) }
+        // A broken registration must not look like an optional application that was never installed.
+        #expect(throws: NativeMessaging.HostError.notFound) {
+            try NativeMessaging.registeredExecutable(of: "com.example.app", for: id, in: [first, second])
+        }
     }
 
     @Test func messagesAreReadWhateverPiecesTheyArriveIn() throws {
@@ -115,6 +119,55 @@ struct NativeMessagingTests {
         }
         #expect((reply as? [String: String]) == ["step": "send"])
         #expect(freed == nil)
+    }
+
+    @Test func aMissingCompanionDisconnectsThePortWithoutBreakingTheExtension() async throws {
+        let hosts = try folder(), folder = try folder()
+        defer { [hosts, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let extensions = Extensions(folder: folder, configuration: .nonPersistent())
+        extensions.nativeHostFolders = [hosts]
+        try await extensions.install(archive: try archive([
+            "manifest.json": #"""
+                {"manifest_version": 3, "name": "Native", "description": "Port test", "version": "1.0", "permissions": ["nativeMessaging"],
+                 "options_ui": {"page": "options.html"}}
+                """#,
+            "options.html": "<!doctype html><title>Options</title>",
+        ]), id: id)
+        let url = try #require(extensions.optionsURL(for: id))
+        let configuration = try #require(extensions.configuration(for: url))
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        let load = PageLoad()
+        view.navigationDelegate = load
+        view.load(URLRequest(url: url))
+        try await load.wait()
+        try #require(extensions.errorMessage(for: id) == nil)
+        func connect() async throws -> String? {
+            try await view.callAsyncJavaScript("""
+                return new Promise(resolve => {
+                    const port = chrome.runtime.connectNative('com.example.companion');
+                    port.onDisconnect.addListener(() => resolve('disconnected'));
+                    port.onMessage.addListener(() => resolve('message'));
+                    setTimeout(() => resolve('timeout'), 3000);
+                });
+                """, contentWorld: .page) as? String
+        }
+        #expect(try await connect() == "disconnected")
+        #expect(extensions.nativeHosts[id] == nil)
+        #expect(extensions.errorMessage(for: id) == nil)
+
+        // A one-shot message still needs an answer. Missing companions cannot supply one.
+        let rejected = try await view.callAsyncJavaScript("""
+            try { await chrome.runtime.sendNativeMessage('com.example.companion', {}); return false; }
+            catch (error) { return error.message.includes('not found'); }
+            """, contentWorld: .page) as? Bool
+        #expect(rejected == true)
+
+        // Once registered, the same companion explicitly refusing this extension is a real error.
+        let log = hosts.appending(path: "log")
+        try register("com.example.companion", in: hosts, allowed: [], log: log)
+        #expect(try await connect() == "disconnected")
+        #expect(extensions.errorMessage(for: id)?.contains("forbidden") == true)
+        #expect(!FileManager.default.fileExists(atPath: log.path))
     }
 
     /// One message with its reply (`sendNativeMessage`), then a port (`connectNative`) that stays

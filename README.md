@@ -124,6 +124,8 @@ Extensions from the Chrome Web Store install with the store's own Add to Chrome 
 
 The puzzle-piece button at the bottom of the sidebar lists extensions, their badges and shortcuts to their options. Popup links open in tabs. Settings › Extensions shows load errors and lets you turn an extension off or remove it with its data. Extensions can work with tabs, open windows, add context menu items and handle keyboard shortcuts. Lithium remembers permanent optional permissions across launches while the extension still requests them. A temporary grant expires by the end of the session. Extensions cannot open private windows. Some Chrome APIs are unavailable in WebKit. Compatibility scripts help background scripts, popups and options pages load when those APIs are missing.
 
+An extension can check for a companion app when you open its options. If the app is unregistered, Lithium disconnects the port so the extension can handle its absence. Features that depend on the app still need it. Invalid registrations and access denials still appear in Settings › Extensions.
+
 For session rules that block or redirect requests, Lithium can split simple alternatives such as `(?:news|blog)` into up to 16 WebKit rules. The extension sees and removes them as one rule. WebKit still checks each pattern and reports unsupported expressions.
 
 `LITHIUM_LIVE_TESTS=1 CFFIXED_USER_HOME=$(mktemp -d) swift test --filter BrowserTests/addsAnExtension` adds SponsorBlock from the real store, through its button and Lithium's dialog, and watches it skip a sponsor on YouTube.

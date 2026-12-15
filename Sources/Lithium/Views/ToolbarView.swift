@@ -275,6 +275,10 @@ struct PageMenuItems: View {
             .disabled(tab?.url?.scheme?.hasPrefix("http") != true)
         Button("Site Protections…") { panel = .protections }
             .disabled(tab?.url?.scheme?.hasPrefix("http") != true)
+        if let tab, let siteFont = browser.siteFontBinding(for: tab) {
+            Toggle("Use This Site’s Font", isOn: siteFont)
+                .disabled(PageStyle.isLoopback(tab.url?.host()?.lowercased() ?? ""))
+        }
         Button(tab?.pinID == nil ? "Pin Tab" : "Unpin Tab") {
             window.togglePinForSelectedTab()
         }

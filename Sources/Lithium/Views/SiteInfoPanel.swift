@@ -1,5 +1,20 @@
 import SwiftUI
 
+extension Browser {
+    /// A menu can stay open through a navigation. Keep its choice scoped to the site it showed.
+    func siteFontBinding(for tab: Tab) -> Binding<Bool>? {
+        _ = pageFontRevision
+        guard let url = tab.url, PageStyle.offersSiteFont(url), let host = url.host()?.lowercased() else { return nil }
+        let session = tab.privateSession, space = tab.siteSpace
+        return Binding(
+            get: { PageStyle.keepsSiteFont(host, privateSession: session, space: space) },
+            set: { keeps in
+                self.changePageFont { PageStyle.setKeepsSiteFont(keeps, for: host, privateSession: session, space: space) }
+            }
+        )
+    }
+}
+
 struct SiteInfoPanel: View {
     let tab: Tab
 
@@ -23,8 +38,6 @@ private struct LiveSiteInfo: View {
     let tab: Tab
     @State var info: SiteInfo
     @State private var showsCertificate = false
-    /// Set once switched here: the preference itself isn't observable.
-    @State private var usesSiteFont: Bool?
     @Environment(Browser.self) private var browser
     @Environment(\.dismiss) private var dismiss
 
@@ -43,16 +56,7 @@ private struct LiveSiteInfo: View {
                 get: { browser.privacy.isEnabled(for: tab.url, privateSession: tab.privateSession, space: tab.siteSpace) },
                 set: { browser.setProtections($0, for: tab) }
             ),
-            usesSiteFont: url.flatMap { url in
-                guard PageStyle.offersSiteFont(url) else { return nil }
-                return Binding(
-                    get: { usesSiteFont ?? !PageStyle.usesPageFont(url, privateSession: tab.privateSession, space: tab.siteSpace) },
-                    set: { keeps in
-                        usesSiteFont = keeps
-                        browser.changePageFont { PageStyle.setKeepsSiteFont(keeps, for: info.host, privateSession: tab.privateSession, space: tab.siteSpace) }
-                    }
-                )
-            },
+            usesSiteFont: browser.siteFontBinding(for: tab),
             siteFontIsFixed: PageStyle.isLoopback(info.host),
             showsCertificate: $showsCertificate,
             onClear: {

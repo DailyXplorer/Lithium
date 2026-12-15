@@ -8,6 +8,46 @@ import WebKit
 /// focused window, so the snapshots show those.
 @MainActor
 struct SettingsControlsTests {
+    /// Quitting enters a nested event loop while the app waits for its last main-actor save.
+    /// Exercise that wait without terminating the test host or installing an update.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
+    func relaunchFromSettingsLetsTheQuitSaveFinish() async throws {
+        let browser = Browser()
+        let bridge = InternalBridge(browser: browser)
+        var quitRequests = 0
+        var savedBeforeReply = false
+        bridge.relaunch = {
+            quitRequests += 1
+            var saved = false
+            Task { @MainActor in saved = true }
+            let deadline = Date().addingTimeInterval(1)
+            while !saved && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            savedBeforeReply = saved
+        }
+        let configuration = WKWebViewConfiguration()
+        InternalSchemeHandler.shared.install(on: configuration)
+        configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: InternalBridge.name)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 700), configuration: configuration)
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.load(URLRequest(url: URL(string: "lithium://settings#about")!))
+        try await loaded.wait()
+        let label = try await webView.callAsyncJavaScript("""
+            const state = await call('state');
+            state.about.update = {state: 'ready', version: '2.0', automatic: true, checked: 0};
+            render(state);
+            const button = $('#update-action');
+            button.click();
+            return button.textContent;
+            """, contentWorld: .page) as? String
+        #expect(label == "Relaunch now")
+        #expect(await poll(5) { quitRequests > 0 })
+        #expect(quitRequests == 1)
+        #expect(savedBeforeReply)
+    }
+
     private static let probe = """
         const until = async (test) => { for (let i = 0; i < 200 && !test(); i++) await new Promise((r) => setTimeout(r, 50)); return test(); };
         const problems = [];

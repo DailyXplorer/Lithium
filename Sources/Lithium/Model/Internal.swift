@@ -108,9 +108,11 @@ final class InternalSchemeHandler: NSObject, WKURLSchemeHandler {
 final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
     static let name = "lithium"
     private weak var browser: Browser?
+    var relaunch: @MainActor () -> Void
 
     init(browser: Browser) {
         self.browser = browser
+        relaunch = { [weak browser] in browser?.updater?.relaunch() }
     }
 
     func userContentController(
@@ -274,7 +276,11 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "setAutoUpdate":
             browser.updater?.isAutomatic = value as? Bool ?? true
         case "installUpdate":
-            browser.updater?.relaunch()
+            // AppKit runs a nested loop until the quit save replies. Inside WebKit's async
+            // handler the main queue is still busy, so the save and its timeout cannot run.
+            RunLoop.main.perform(inModes: [.default]) { [relaunch] in
+                MainActor.assumeIsolated { relaunch() }
+            }
         case "openDownloads":
             if let page = browser.updater?.downloads { browser.newTab(url: page) }
         case "setEnergySaving":

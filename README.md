@@ -24,7 +24,7 @@ These pictures are generated, not taken from anyone's browsing. `ShowcaseShots` 
 1. Open `Lithium.dmg` and drag Lithium to Applications.
 2. Open Lithium. The first time, macOS says it could not verify the app: Lithium is signed, but not notarized by Apple, which takes a paid developer account. Open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway**.
 
-Lithium then updates itself. Once a day it asks GitHub whether a newer release exists, downloads it, checks that Lithium's release key signed it, and replaces the app when you quit and keeps the previous copy if the replacement fails (`Model/Updater.swift`). Settings › About shows where it stands, checks on demand, and turns the daily check off. A copy you built yourself has no updater and never asks.
+Lithium checks GitHub for updates once a day. It downloads the new version, verifies its signature with Lithium's release key, and installs it when you quit. If the replacement fails, Lithium keeps the previous copy (`Model/Updater.swift`). In Settings › About Lithium, you can check for updates, turn off daily checks, or choose **Relaunch now** once an update is ready. A copy you built yourself has no updater and never asks.
 
 ## Build and run
 
@@ -81,6 +81,8 @@ Lithium adapts [Astryx Neutral](https://astryx.atmeta.com/themes) to SwiftUI, Ap
 Select a different **Interface** font to use it for both headings and text. Select **Hubot Sans** to restore the default pair. Websites follow a custom interface font unless you set a separate **Website font**.
 
 ## Website fonts
+
+To restore a site's own font, choose **Use This Site’s Font** in the sidebar's three-dot menu or turn it on under the address bar's lock. Open pages on that site change without a reload. Choose it again to use your preferred font. Private tabs keep the choice only for that private session.
 
 Websites use DM Sans by default. You can turn off the override in **Settings › Appearance**. Elements whose own font is an icon font (Font Awesome, Material Symbols, Glyphicons, or any font drawing Private Use Area glyphs), a monospace font or a math font keep it, along with everything inside them. `Resources/Scripts/page-font.js` finds them by briefly lifting the override on new content and reading the font the site chose, before it paints. The first pass covers everything the page has parsed so far. Lithium watches for changes from that pass on. Websites get the bundled TTF to avoid decompressing it on each load. The reader and Markdown documents use the smaller WOFF2 made by `scripts/make-web-font.py`.
 

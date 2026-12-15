@@ -24,7 +24,7 @@ These pictures are generated, not taken from anyone's browsing. `ShowcaseShots` 
 1. Open `Lithium.dmg` and drag Lithium to Applications.
 2. Open Lithium. The first time, macOS says it could not verify the app: Lithium is signed, but not notarized by Apple, which takes a paid developer account. Open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway**.
 
-Lithium then updates itself. Once a day it asks GitHub whether a newer release exists, downloads it, checks that Lithium's release key signed it, and replaces the app when you quit and keeps the previous copy if the replacement fails (`Model/Updater.swift`). Settings › About shows where it stands, checks on demand, and turns the daily check off. A copy you built yourself has no updater and never asks.
+Lithium checks GitHub for updates once a day. It downloads the new version, verifies its signature with Lithium's release key, and installs it when you quit. If the replacement fails, Lithium keeps the previous copy (`Model/Updater.swift`). In Settings › About Lithium, you can check for updates, turn off daily checks, or choose **Relaunch now** once an update is ready. A copy you built yourself has no updater and never asks.
 
 ## Build and run
 

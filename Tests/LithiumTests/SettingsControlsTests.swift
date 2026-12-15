@@ -15,7 +15,7 @@ struct SettingsControlsTests {
         let browser = Browser()
         let bridge = InternalBridge(browser: browser)
         var quitRequests = 0
-        var savedBeforeReply = false
+        var savedBeforeReply: Bool?
         bridge.relaunch = {
             quitRequests += 1
             var saved = false
@@ -43,9 +43,11 @@ struct SettingsControlsTests {
             return button.textContent;
             """, contentWorld: .page) as? String
         #expect(label == "Relaunch now")
-        #expect(await poll(5) { quitRequests > 0 })
+        // The nested run loop can resume this test after the request starts but before it replies.
+        // Wait for the result, including a failed save, then check what happened before the reply.
+        try #require(await poll(5) { savedBeforeReply != nil })
         #expect(quitRequests == 1)
-        #expect(savedBeforeReply)
+        #expect(savedBeforeReply == true)
     }
 
     private static let probe = """

@@ -178,6 +178,28 @@ struct SidebarChromeTests {
         #expect(await waitUntil(5) { addressField(in: window) == nil && close.isHidden })
     }
 
+    /// Once the pointer is over the page the narrow tracking area can miss both the exit and
+    /// every subsequent move. No further event or click should be needed to dismiss the peek.
+    @Test func peekRecoversFromAMissedExitAndCanReopen() async throws {
+        let (browser, _, window) = try await shownBrowser(sidebarVisible: false)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let host = try #require(window as? PointerWindow)
+        for x in [CGFloat(120), Layout.sidebarWidth + SidebarReveal.normal.margin - 1] {
+            try rest(pointerAt: CGPoint(x: 4, y: 300), in: window)
+            try #require(await waitUntil(3) { addressField(in: window) != nil })
+            try rest(pointerAt: CGPoint(x: x, y: 300), in: window)
+            try await Task.sleep(for: SidebarReveal.normal.closeDelay + .milliseconds(300))
+            #expect(addressField(in: window) != nil, "the panel and its tolerance strip both hold it open")
+
+            host.pointer = NSPoint(x: 600, y: 300)
+            try #require(await waitUntil(3) { addressField(in: window) == nil })
+            #expect(!browser.commandWindow.isSidebarVisible)
+        }
+    }
+
     /// ⌘L with the sidebar hidden brings the peek immediately with the address field active, holds
     /// it past the close delay while editing, and hides it again once editing ends.
     @Test func commandLOpensPeekFocusedAndHoldsWhileEditing() async throws {
@@ -516,8 +538,8 @@ struct SidebarChromeTests {
         let first = browser.commandWindow
         if first.isSidebarVisible != sidebarVisible { first.toggleSidebar() }
         let tab = browser.newTab(url: url)
-        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 820),
-                                     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = PointerWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 820),
+                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -578,6 +600,7 @@ struct SidebarChromeTests {
     private func rest(pointerAt point: CGPoint, in window: NSWindow) throws {
         let content = try #require(window.contentView)
         let location = NSPoint(x: point.x, y: content.bounds.height - point.y)
+        (window as? PointerWindow)?.pointer = location
         let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: 0,
                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
         for tracker in allSubviews(in: content).compactMap({ $0 as? PeekTracker.TrackerView }) {
@@ -619,3 +642,9 @@ private extension [[Int]] {
 
 /// Stands in for AppKit's `NSToolbarFullScreenWindow` attached to fullscreen windows.
 private final class FakeFullScreenToolbarWindow: OffscreenWindow {}
+
+/// An offscreen window cannot see the test's synthetic movements through the system cursor.
+private final class PointerWindow: OffscreenWindow {
+    var pointer = NSPoint(x: 600, y: 300)
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+}

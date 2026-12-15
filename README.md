@@ -80,6 +80,8 @@ Lithium adapts [Astryx Neutral](https://astryx.atmeta.com/themes) to SwiftUI, Ap
 
 Select a different **Interface** font to use it for both headings and text. Select **Hubot Sans** to restore the default pair. Websites follow a custom interface font unless you set a separate **Website font**.
 
+Press **⌘B** to hide the sidebar. Rest the pointer on the left edge to bring it back temporarily. Move back onto the page and it closes on its own. Adjust the delay and how far you need to move in **Settings › Appearance › Reveal sensitivity**.
+
 ## Website fonts
 
 To restore a site's own font, choose **Use This Site’s Font** in the sidebar's three-dot menu or turn it on under the address bar's lock. Open pages on that site change without a reload. Choose it again to use your preferred font. Private tabs keep the choice only for that private session.

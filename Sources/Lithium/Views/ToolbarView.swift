@@ -81,15 +81,33 @@ struct AddressBar: View {
     @State private var isEditing = false
     @State private var showsZoom = false
 
+    /// What leads the field. A secure page shows nothing, its information being in the ⋯ menu: only
+    /// a page that isn't secure keeps a mark, since that is what is worth seeing at a glance.
+    enum LeadingMark: Equatable {
+        case search, notSecure, nothing
+
+        init(url: URL?, connection: SiteInfo.Connection?, isEditing: Bool) {
+            guard !isEditing, let scheme = url?.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+                self = .search
+                return
+            }
+            self = connection == .secure ? .nothing : .notSecure
+        }
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
+        let mark = LeadingMark(url: tab?.url, connection: tab?.connection, isEditing: isEditing)
         HStack(spacing: 4) {
-            if !isEditing, let tab, let scheme = tab.url?.scheme, ["http", "https"].contains(scheme) {
-                ConnectionButton(tab: tab, isSecure: tab.connection == .secure)
-            } else {
+            switch mark {
+            case .search:
                 Icon(.search, size: 15)
                     .opacity(0.5)
                     .frame(width: 22, height: 22)
+            case .notSecure:
+                if let tab { NotSecureButton(tab: tab) }
+            case .nothing:
+                EmptyView()
             }
             AddressField(
                 url: tab?.url,
@@ -109,15 +127,18 @@ struct AddressBar: View {
                 ZoomPill(tab: tab, isPresented: $showsZoom)
             }
         }
-        .padding(.leading, 7)
+        // Without a mark, the text keeps the inset the icon's own margin gave it.
+        .padding(.leading, mark == .nothing ? 10 : 7)
         .padding(.trailing, 8)
         .frame(height: 38)
         .anchorPreference(key: AddressBarBounds.self, value: .bounds) { $0 }
+        // At rest the field is the sidebar's gray, like the favorites and the current tab; it only
+        // stands out, white and outlined, while typing.
         .background(
             shape
-                .fill(isEditing ? Color(nsColor: .textBackgroundColor) : palette.surface)
-                .overlay(shape.strokeBorder(isEditing ? Color.accentColor : palette.edge, lineWidth: isEditing ? 1.5 : 1))
-                .shadow(color: .black.opacity(isEditing ? 0.1 : 0.04), radius: 2, y: 1)
+                .fill(isEditing ? Color(nsColor: .textBackgroundColor) : palette.field)
+                .overlay(shape.strokeBorder(isEditing ? Color.accentColor : .clear, lineWidth: 1.5))
+                .shadow(color: .black.opacity(isEditing ? 0.1 : 0), radius: 2, y: 1)
         )
         .overlay {
             if let tab, !isEditing {
@@ -129,101 +150,34 @@ struct AddressBar: View {
     }
 }
 
-private struct ConnectionButton: View {
+/// The open lock of a page that isn't secure, which opens the site's information.
+private struct NotSecureButton: View {
     let tab: Tab
-    let isSecure: Bool
     @Environment(\.sidebarPalette) private var palette
     @State private var isHovered = false
     @State private var isPresented = false
 
     var body: some View {
         Button { isPresented.toggle() } label: {
-            Icon(isSecure ? .lock : .lockOpen, size: 15)
-                .foregroundStyle(isSecure ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.orange))
-                .opacity(isSecure ? 0.6 : 1)
+            Icon(.lockOpen, size: 15)
+                .foregroundStyle(Color.orange)
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 5).fill(isHovered ? palette.hover : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Site information")
+        .help("Not secure")
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             SiteInfoPanel(tab: tab)
         }
     }
 }
 
-private struct ShieldPanel: View {
-    let tab: Tab?
-    @Environment(Browser.self) private var browser
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        let privacy = browser.privacy
-        ShieldView(
-            host: Privacy.siteHost(tab?.url) ?? "",
-            isOn: Binding(
-                get: { privacy.isEnabled(for: tab?.url, privateSession: tab?.privateSession, space: tab?.siteSpace) },
-                set: { browser.setProtections($0, for: tab) }
-            ),
-            updated: privacy.filtersUpdated,
-            onOpenSettings: {
-                dismiss()
-                browser.openSettings(section: "privacy")
-            }
-        )
-    }
-}
-
-/// The shield's panel from plain values, so it also draws without a browser.
-struct ShieldView: View {
-    let host: String
-    @Binding var isOn: Bool
-    let updated: Date?
-    var onOpenSettings: () -> Void = {}
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Protections").font(Theme.heading())
-                Text(host).font(Theme.font(12)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("On for this site")
-                    Text("Blocks ads and trackers")
-                        .font(Theme.font(11))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Toggle("On for this site", isOn: $isOn)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-            }
-            Divider()
-            HStack {
-                if let updated {
-                    Text("Updated \(updated.formatted(date: .abbreviated, time: .omitted))")
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer(minLength: 8)
-                Button("Settings…", action: onOpenSettings)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-            }
-            .font(Theme.font(11))
-        }
-        .font(Theme.font(13))
-        .padding(16)
-        .frame(width: 260)
-    }
-}
-
 /// What an item of the ⋯ menu opens: a menu can't hold a popover, so it opens from the ⋯ button.
 enum PageMenuPanel: Hashable, Identifiable {
     case qrCode(URL)
-    case protections
+    case siteInfo
     case agents
     var id: Self { self }
 }
@@ -250,7 +204,7 @@ struct PageMenu: View {
         .popover(item: $panel, arrowEdge: .top) { panel in
             switch panel {
             case .qrCode(let url): QRCodeView(url: url)
-            case .protections: ShieldPanel(tab: tab)
+            case .siteInfo: if let tab { SiteInfoPanel(tab: tab) }
             case .agents: if let agent = browser.agent { AgentPanel(agent: agent) }
             }
         }
@@ -273,7 +227,8 @@ struct PageMenuItems: View {
         .disabled(tab?.url == nil)
         Button("QR Code for This Page") { panel = tab?.url.map(PageMenuPanel.qrCode) }
             .disabled(tab?.url?.scheme?.hasPrefix("http") != true)
-        Button("Site Protections…") { panel = .protections }
+        // What the address bar's lock used to open: protections, permissions, cookies, certificate.
+        Button("Site Information…") { panel = .siteInfo }
             .disabled(tab?.url?.scheme?.hasPrefix("http") != true)
         if let tab, let siteFont = browser.siteFontBinding(for: tab) {
             Toggle("Use This Site’s Font", isOn: siteFont)
@@ -283,6 +238,9 @@ struct PageMenuItems: View {
             window.togglePinForSelectedTab()
         }
         .disabled(tab?.url == nil || tab?.isEphemeral == true)
+        // The address bar shows the reader's button only if Settings asks for it.
+        Button(tab?.isReading == true ? "Hide Reader" : "Show Reader") { browser.toggleReader(tab) }
+            .disabled(tab?.canRead != true)
         Button(tab?.pageTranslation?.isActive == true ? "Show Original" : "Translate Page") { browser.toggleTranslation(tab) }
             .disabled(tab?.canTranslate != true)
         Button("Pop Out Video") { window.videoPopout.showSelected() }

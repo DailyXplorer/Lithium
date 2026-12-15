@@ -195,7 +195,7 @@ struct SidebarPalette {
     private let overlay: Color
     private let steps: (tile: Double, tileHover: Double, selection: Double)
 
-    /// The field and media controls stand apart from the favorite grid.
+    /// Media controls stand apart from the favorite grid.
     let surface: Color
     var edge: Color { ink.opacity(isDark ? 0.12 : 0.08) }
 
@@ -207,6 +207,7 @@ struct SidebarPalette {
     var tileHover: Color { overlay.opacity(steps.tileHover) }
     /// The current favorite. A dark color needs more black for a step the eye still sees.
     var selection: Color { overlay.opacity(steps.selection) }
+    /// The address bar at rest: part of the sidebar, like the favorites.
     var field: Color { tile }
 
     func tileFill(isSelected: Bool, isHovered: Bool) -> Color {

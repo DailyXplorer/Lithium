@@ -1,5 +1,6 @@
 # The test suites CI runs on macOS, one per line: those that need no web view, screen,
 # network or model, and do not depend on how fast the machine is.
+AddressBarMarkTests
 AddressSuggestionsTests
 AgentBridgeTests
 AgentGuardrailsTests

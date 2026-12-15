@@ -414,6 +414,9 @@ final class Browser {
 
     private var pages: [Tab] { tabs + quickLinks.tabs }
 
+    /// Settings, the lock panel and the page menu all edit the same non-observable preferences.
+    private(set) var pageFontRevision = 0
+
     /// Applies a font setting to open pages without a reload; sleeping tabs get it when they wake.
     func changePageFont(_ change: () -> Void) {
         let font = { (tab: Tab, url: URL) in
@@ -425,6 +428,7 @@ final class Browser {
             return (tab, url, font(tab, url))
         }
         change()
+        pageFontRevision &+= 1
         for (tab, url, used) in pages {
             let family = font(tab, url)
             guard family != used, let webView = tab.loadedWebView else { continue }

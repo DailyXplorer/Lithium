@@ -1,11 +1,9 @@
 import Foundation
 import Security
 
-/// One secret Lithium keeps in the login Keychain, read at most once a launch and never with a
-/// prompt. The installed app is signed with a stable self-signed identity, so every rebuild has the
-/// same designated requirement and keeps access to its items (a reinstall showed no prompt). One
-/// this build can't read without asking is replaced instead or, if macOS won't let it go, left
-/// alone for the launch.
+/// One secret in the login Keychain, read at most once per launch. The calls request no UI,
+/// but macOS can still ask for access after an update. With a self-signed certificate the
+/// designated requirement stays the same while the Keychain partition follows the code hash.
 final class Keychain: @unchecked Sendable {
     /// Only the installed app, signed with its own identity, uses the user's Keychain. Any other
     /// build (debug, ad-hoc signed, a test run, a throwaway home) would read the same items as

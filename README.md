@@ -120,11 +120,15 @@ Extensions from the Chrome Web Store install with the store's own Add to Chrome 
 
 The puzzle-piece button at the bottom of the sidebar lists extensions, their badges and shortcuts to their options. Popup links open in tabs. Settings › Extensions shows load errors and lets you turn an extension off or remove it with its data. Extensions can work with tabs, open windows, add context menu items and handle keyboard shortcuts. Lithium remembers permanent optional permissions across launches while the extension still requests them. A temporary grant expires by the end of the session. Extensions cannot open private windows. Some Chrome APIs are unavailable in WebKit. Compatibility scripts help background scripts, popups and options pages load when those APIs are missing.
 
+For session rules that block or redirect requests, Lithium can split simple alternatives such as `(?:news|blog)` into up to 16 WebKit rules. The extension sees and removes them as one rule. WebKit still checks each pattern and reports unsupported expressions.
+
 `LITHIUM_LIVE_TESTS=1 CFFIXED_USER_HOME=$(mktemp -d) swift test --filter BrowserTests/addsAnExtension` adds SponsorBlock from the real store, through its button and Lithium's dialog, and watches it skip a sponsor on YouTube.
 
 ## Passwords
 
-Lithium keeps no passwords of its own and can't fill or save those in Apple's Passwords app: Safari does it through WebKit hooks only Safari has, and other browsers through Apple's iCloud Passwords extension, whose helper app macOS 15.5 and later start only for the browsers Apple lists by team ID. Passkeys for any site take the `com.apple.developer.web-browser.public-key-credential` entitlement, which Apple grants to a developer team; Lithium's local signature has none. So Lithium hands off to the app (`Model/Passwords.swift`): Open Passwords in an editable field's menu, after Force Paste, and in Settings › Passwords. Adding iCloud Passwords from the store says why it can't work and offers the app instead. Password manager extensions such as 1Password fill and save as they do in Chrome.
+Lithium encrypts its password vault and session cookies with separate keys in the login Keychain. Releases use a self-signed certificate without an Apple team ID. After an update, macOS can ask for access to each key again, even if you chose **Always Allow**. **Ask for Touch ID** in Settings › Passwords controls filling, showing, and copying passwords. It cannot change Keychain access.
+
+Lithium can't fill or save passwords in Apple's Passwords app. Safari does it through WebKit hooks only Safari has, and other browsers through Apple's iCloud Passwords extension, whose helper app macOS 15.5 and later start only for the browsers Apple lists by team ID. Passkeys for any site take the `com.apple.developer.web-browser.public-key-credential` entitlement, which Apple grants to a developer team; Lithium's local signature has none. So Lithium hands off to the app (`Model/Passwords.swift`): Open Passwords in an editable field's menu, after Force Paste, and in Settings › Passwords. Adding iCloud Passwords from the store says why it can't work and offers the app instead. Password manager extensions such as 1Password fill and save as they do in Chrome.
 
 ## Connecting agents (lithium-mcp)
 
@@ -145,7 +149,7 @@ Other clients take `{ "mcpServers": { "lithium": { "command": "/Applications/Lit
 - **Page scripts.** Settings › Agents › Let agents run scripts in pages (off by default) adds `evaluate`, Playwright's `browser_evaluate` for Lithium, in any tab and without asking. Lithium never runs one on its own, local-file or payment pages, nor while a password or card field holds a value, and scrubs password, card and cookie values out of what scripts return (`docs/design/agent-mcp.md`, sections 6.9 and 7.5, with the limits).
 - **HTTP clients** can skip the bridge: `claude mcp add --transport http lithium http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"`, with the address from Settings and the token from the endpoint file. That puts the token in the client's settings, and turning access off and on retires it.
 
-`scripts/build-app.sh` copies the bridge into `Contents/MacOS` and signs it with the same local identity before the app, so rebuilds still ask for no keychain password. `AgentBridgeTests` runs the built bridge against a test server, with `LITHIUM_MCP_ENDPOINT` naming a temporary endpoint file and `LITHIUM_MCP_OPEN` a stub in place of `open`, so tests never start an app.
+`scripts/build-app.sh` copies the bridge into `Contents/MacOS` and signs it with the same identity as the app. `AgentBridgeTests` runs the built bridge against a test server, with `LITHIUM_MCP_ENDPOINT` naming a temporary endpoint file and `LITHIUM_MCP_OPEN` a stub in place of `open`, so tests never start an app.
 
 ## Settings and internal pages
 

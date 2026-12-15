@@ -219,7 +219,7 @@ private struct SidebarPeek: View {
             style: .continuous
         )
         ZStack(alignment: .leading) {
-            PeekTracker(locate: PeekZone.left(of:)) { zone = $0 }
+            PeekTracker(locate: PeekZone.left(of:), checkExit: isShown && zone != .outside) { zone = $0 }
                 .frame(width: Layout.sidebarWidth + reveal.margin)
                 .allowsHitTesting(false)
             if isShown {
@@ -309,6 +309,7 @@ enum PeekZone {
 /// panel itself flickered as it slid in under the pointer. Clicks go through to the page.
 struct PeekTracker: NSViewRepresentable {
     let locate: (CGPoint) -> PeekZone
+    let checkExit: Bool
     let onChange: (PeekZone) -> Void
 
     func makeNSView(context: Context) -> TrackerView { TrackerView() }
@@ -316,12 +317,18 @@ struct PeekTracker: NSViewRepresentable {
     func updateNSView(_ view: TrackerView, context: Context) {
         view.locate = locate
         view.onChange = onChange
+        view.watchForMissedExit(checkExit)
+    }
+
+    static func dismantleNSView(_ view: TrackerView, coordinator: ()) {
+        view.watchForMissedExit(false)
     }
 
     final class TrackerView: NSView {
         var locate: (CGPoint) -> PeekZone = { _ in .near }
         var onChange: (PeekZone) -> Void = { _ in }
         private var zone = PeekZone.outside
+        private var exitCheck: Task<Void, Never>?
 
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -336,6 +343,27 @@ struct PeekTracker: NSViewRepresentable {
         override func mouseEntered(with event: NSEvent) { track(event) }
         override func mouseMoved(with event: NSEvent) { track(event) }
         override func mouseExited(with event: NSEvent) { report(.outside) }
+
+        /// After a missed exit, moves over the page can bypass this narrow tracking area entirely.
+        /// Reconcile only a visible, hovered peek. Use the normal exit path so re-entry, the user's
+        /// delay, and any open popover still decide whether the panel actually closes.
+        func watchForMissedExit(_ needed: Bool) {
+            guard needed else {
+                exitCheck?.cancel()
+                exitCheck = nil
+                return
+            }
+            guard exitCheck == nil else { return }
+            exitCheck = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    guard let self else { return }
+                    if let window, !bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+                        report(.outside)
+                    }
+                }
+            }
+        }
 
         private func track(_ event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)

@@ -514,6 +514,8 @@ final class SampleBridge: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
         let action = (message.body as? [String: Any])?["action"] as? String
         if action == "site" { return (["cookies": 14, "hasData": true], nil) }
+        if action == "history" { return ([String](), nil) }
+        if action == "agentLog" { return ("[]", nil) }
         if action == "fonts" { return (["DM Sans", "Avenir Next", "Georgia", "Helvetica Neue", "Menlo", "New York"], nil) }
         if action == "filterLists" { return (Self.filterLists, nil) }
         if action == "passwords" { return (Self.passwords, nil) }

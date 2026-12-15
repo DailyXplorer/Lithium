@@ -192,6 +192,36 @@ struct SettingsControlsTests {
         }
     }
 
+    /// Measure the actual hit areas. Margins on neighboring links can collapse or override each other.
+    @Test(arguments: ["settings#about", "history", "agents"])
+    func internalNavigationHasUniformSpacing(_ page: String) async throws {
+        let configuration = WKWebViewConfiguration()
+        InternalSchemeHandler.shared.install(on: configuration)
+        configuration.userContentController.addScriptMessageHandler(SampleBridge(), contentWorld: .page, name: InternalBridge.name)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1345, height: 480), configuration: configuration)
+        let loaded = PageLoad()
+        webView.navigationDelegate = loaded
+        webView.load(URLRequest(url: try #require(URL(string: "lithium://\(page)"))))
+        try await loaded.wait()
+        for width in [1345, 761, 760, 512] {
+            webView.frame.size.width = CGFloat(width)
+            try #require(await poll(5) {
+                (try? await webView.evaluateJavaScript("innerWidth === \(width) && !!document.querySelector('nav a.active')") as? Bool) == true
+            })
+            let gaps = try await webView.callAsyncJavaScript("""
+                await document.fonts.ready;
+                const nav = document.querySelector('nav');
+                const rows = [...nav.querySelectorAll('a')].map(a => a.getBoundingClientRect());
+                if (nav.scrollWidth > nav.clientWidth || rows.some(r => r.height < 38 || r.left !== rows[0].left))
+                    throw new Error('Navigation rows are clipped, compressed or misaligned');
+                return rows.slice(1).map((row, i) => row.top - rows[i].bottom);
+                """, contentWorld: .page)
+            let distances = try #require(gaps as? [Double])
+            #expect(distances.count >= 10)
+            #expect(distances.allSatisfy { abs($0 - 2) < 0.1 }, "\(page), \(width)px: \(distances)")
+        }
+    }
+
     @Test func fontsLoadAndPermissionsFitTheNarrowestPage() async throws {
         let configuration = WKWebViewConfiguration()
         InternalSchemeHandler.shared.install(on: configuration)

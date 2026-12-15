@@ -31,6 +31,7 @@ private struct Backdrop {
     ]
     /// Too dark for black to show: these lift instead.
     static let lifted = [
+        Backdrop(name: "neutral-dark", style: .solid, hex: Theme.darkSidebarHex, scheme: .dark),
         Backdrop(name: "black", style: .solid, hex: "#000000", scheme: .dark),
         Backdrop(name: "near-black", style: .solid, hex: "#0A0A0A", scheme: .dark),
         Backdrop(name: "near-black-grey", style: .solid, hex: "#111111", scheme: .dark),
@@ -87,6 +88,19 @@ private func surfaces(_ palette: SidebarPalette) -> [Color] {
 
 @MainActor
 struct SidebarPaletteTests {
+    @Test func automaticColorRespectsFixedSpaceAndSidebarColors() {
+        #expect(Theme.sidebarHex(space: nil, custom: nil, scheme: .light) == "#F1F1F1")
+        #expect(Theme.sidebarHex(space: nil, custom: nil, scheme: .dark) == "#1B1B1B")
+        #expect(Theme.sidebarHex(space: nil, custom: "#F1F1F1", scheme: .dark) == "#F1F1F1")
+        #expect(Theme.sidebarHex(space: "#D5DAF5", custom: "#123456", scheme: .dark) == "#D5DAF5")
+    }
+
+    @Test func mediaControlsHaveTemplateImages() {
+        for icon in [Phosphor.previous, .play, .pause, .next] {
+            #expect(icon.image.isTemplate && icon.image.isValid)
+        }
+    }
+
     /// Same hue, darker: every channel shrinks by the same factor, so nothing turns white or grey.
     @Test(arguments: Backdrop.darkened)
     fileprivate func surfacesAreTheSidebarColorDarker(_ backdrop: Backdrop) {

@@ -149,9 +149,9 @@ private struct NewTabRow: View {
         SidebarRow(isSelected: isSelected, action: { window.newTabFocusingAddress() }) {
             Icon(.plus, size: 14)
                 .frame(width: 16)
-            Text("New Tab")
+            Text("New Tab").font(Theme.font(13, .medium))
         }
-        .opacity(isSelected ? 1 : 0.7)
+        .opacity(isSelected ? 1 : 0.85)
     }
 }
 
@@ -177,7 +177,7 @@ private struct PinGrid: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .padding(.horizontal, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
                             .strokeBorder(palette.ink.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     )
             } else {
@@ -190,7 +190,7 @@ private struct PinGrid: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
                 .fill(isTargeted ? palette.tile : .clear)
                 .padding(-4)
         )
@@ -289,15 +289,15 @@ private struct PinTile: View {
     var body: some View {
         let live = browser.liveTab(for: pin, in: window.id)
         let isSelected = live != nil && live?.id == window.selectedTabID
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
             .fill(palette.tileFill(isSelected: isSelected, isHovered: isHovered))
             .frame(height: 48)
             .overlay {
                 BadgedFavicon(image: browser.icon(for: pin), fallback: pin.url.host() ?? pin.title, badge: browser.badge(for: pin))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.ink.opacity(isTargeted ? 0.45 : 0), lineWidth: 2)
+                RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
+                    .strokeBorder(palette.ink.opacity(isTargeted ? 0.65 : isSelected ? 0.35 : 0), lineWidth: 2)
             }
             .contentShape(Rectangle())
             .onTapGesture { browser.activate(pin, in: window) }
@@ -541,12 +541,18 @@ struct SidebarRow<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 8) { content }
+            .font(Theme.font(13, isSelected ? .semibold : .regular))
             .padding(.horizontal, 10)
             .frame(height: sidebarRowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
                     .fill(palette.rowFill(isSelected: isSelected, isHovered: isHovered))
+                    .overlay(alignment: .leading) {
+                        if isSelected {
+                            Capsule().fill(palette.ink).frame(width: 3, height: 14).padding(.leading, 3)
+                        }
+                    }
             )
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
@@ -607,7 +613,7 @@ struct UnreadBadgeView: View {
                     .frame(width: 8, height: 8)
             case .count(let count):
                 Text(UnreadBadge.label(count))
-                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .font(Theme.font(9, .bold).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 3.5)
                     .frame(minWidth: 13, minHeight: 13)
@@ -635,7 +641,7 @@ struct IconButton: View {
             Icon(icon, size: 16)
                 .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
                         .fill(isHovered && isEnabled ? palette.hover : .clear)
                 )
                 .contentShape(Rectangle())
@@ -645,5 +651,6 @@ struct IconButton: View {
         .opacity(isEnabled ? 0.85 : 0.3)
         .onHover { isHovered = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 }

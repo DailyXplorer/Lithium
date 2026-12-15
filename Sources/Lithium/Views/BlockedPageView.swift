@@ -30,7 +30,7 @@ struct BlockedPageView: View {
             Icon(.shield, size: 36)
                 .foregroundStyle(Color.accentColor)
             Text("Lithium blocked this page")
-                .font(Theme.font(22, .semibold))
+                .font(Theme.heading(24))
             Text(page.url.absoluteString)
                 .font(Theme.font(13))
                 .foregroundStyle(.secondary)

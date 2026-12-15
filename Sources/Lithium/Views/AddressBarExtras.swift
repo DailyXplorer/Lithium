@@ -92,7 +92,7 @@ struct QRCodeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("QR code").font(Theme.font(15, .semibold))
+                Text("QR code").font(Theme.heading())
                 Text(url.host(percentEncoded: false) ?? url.absoluteString)
                     .font(Theme.font(12))
                     .foregroundStyle(.secondary)

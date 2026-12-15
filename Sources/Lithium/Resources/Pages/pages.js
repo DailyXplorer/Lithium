@@ -28,6 +28,10 @@ document.querySelector('nav')?.replaceChildren(
     // On the settings page itself, sections are same-page anchors that settings.html switches between.
     const href = page ?? (location.host === 'settings' ? `#${id}` : `lithium://settings#${id}`);
     const link = el('a', { href, className: location.host === id ? 'active' : '' }, [el('span', { textContent: label })]);
+    // The text label is hidden in the compact navigation rail.
+    link.setAttribute('aria-label', label);
+    link.title = label;
+    if (location.host === id) link.setAttribute('aria-current', 'page');
     const image = el('div', { className: 'icon' });
     image.style.setProperty('--src', `url(lithium://pages/icon/${icon})`);
     link.prepend(image);

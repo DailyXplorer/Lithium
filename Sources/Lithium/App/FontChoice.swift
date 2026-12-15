@@ -6,9 +6,12 @@ final class FontChoice {
     static let shared = FontChoice()
     static let dmSans = "DM Sans"
 
-    /// Nil for DM Sans.
+    static let body = "Hubot Sans"
+    static let heading = "Libre Franklin"
+
+    /// Nil uses Lithium's pair of variable fonts. A manual choice overrides both.
     private(set) var interface: String?
-    /// Nil to follow the interface font.
+    /// Nil follows an explicit interface choice. Web content still defaults to DM Sans.
     private(set) var website: String?
 
     private let defaults: UserDefaults
@@ -26,7 +29,7 @@ final class FontChoice {
     }
 
     func setInterface(_ family: String?) {
-        interface = family == Self.dmSans || family?.isEmpty == true ? nil : family
+        interface = family == Self.body || family?.isEmpty == true ? nil : family
         defaults.set(interface, forKey: Preference.interfaceFont)
     }
 
@@ -35,10 +38,11 @@ final class FontChoice {
         defaults.set(website, forKey: Preference.websiteFamily)
     }
 
-    /// DM Sans first, then the Mac's own, without hidden ones. Read when Settings asks, never at launch.
+    /// WebKit cannot use process-local fonts by name. Settings offers the UI pair separately,
+    /// and DM Sans is available to websites because the page script embeds it.
     static func families() -> [String] {
         let installed = NSFontManager.shared.availableFontFamilies
-            .filter { !$0.hasPrefix(".") && $0 != dmSans }
+            .filter { !$0.hasPrefix(".") && ![dmSans, body, heading].contains($0) }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         return [dmSans] + installed
     }

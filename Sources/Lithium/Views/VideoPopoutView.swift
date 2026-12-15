@@ -106,8 +106,8 @@ private struct VideoPopoutPlayer: View {
                 .animation(.easeOut(duration: 0.15), value: isHovered)
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.12)))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(count: 2) { popout.returnToTab() }
@@ -117,7 +117,7 @@ private struct VideoPopoutPlayer: View {
         .onChange(of: isResizing) { if !isResizing { resizeStart = nil } }
         // Cast by a shape: a shadow on the web view's layers made a playing video flash black.
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
                 .fill(.black)
                 .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
         }

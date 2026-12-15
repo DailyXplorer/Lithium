@@ -52,8 +52,8 @@ struct PasswordDropdownView: View {
         }
         .padding(PasswordDropdown.padding)
         .font(Theme.font(13))
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous).strokeBorder(.primary.opacity(0.1)))
         .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
         .onAppear { protection.rearm() }
         .onChange(of: dropdown.rect) { protection.rearm() }
@@ -92,7 +92,7 @@ struct PasswordSaveBar: View {
         HStack(spacing: 12) {
             Icon(.key, size: 18).foregroundStyle(.secondary)
             Text(request.title)
-                .fontWeight(.semibold)
+                .font(Theme.heading(13))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 12)

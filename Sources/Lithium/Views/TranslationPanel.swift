@@ -17,7 +17,7 @@ struct TranslationPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Translation").font(Theme.font(15, .semibold))
+                Text("Translation").font(Theme.heading())
                 languageLine
             }
             switch state {

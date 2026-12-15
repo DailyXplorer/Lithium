@@ -13,39 +13,62 @@ enum Resources {
 }
 
 enum Theme {
-    static let defaultSidebarHex = "#D5DAF5"
-    private static let baseFontName = "DMSans-9ptRegular"
-    private static let opticalSizeAxis = 1_869_640_570
-    private static let weightAxis = 2_003_265_652
+    // Astryx Neutral. Keep the system choice distinct from a user picking the very same gray.
+    static let defaultSidebarHex = "#F1F1F1"
+    static let darkSidebarHex = "#1B1B1B"
+    static let innerRadius: CGFloat = 6
+    static let elementRadius: CGFloat = 10
+    static let containerRadius: CGFloat = 12
+
+    static func sidebarHex(space: String?, custom: String?, scheme: ColorScheme) -> String {
+        space ?? custom ?? (scheme == .dark ? darkSidebarHex : defaultSidebarHex)
+    }
+
+    enum Face: String, CaseIterable {
+        case body = "HubotSans"
+        case heading = "LibreFranklin"
+    }
 
     static func registerFonts() {
-        guard let url = Resources.bundle.url(forResource: "DMSans", withExtension: "ttf") else { return }
-        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        for name in Face.allCases.map(\.rawValue) + ["DMSans"] {
+            if let url = Resources.bundle.url(forResource: name, withExtension: "ttf") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
     }
 
     @MainActor static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         nsFont(size, weight).map(Font.init) ?? .system(size: size, weight: weight)
     }
 
-    /// Reading the choice inside a view's body makes the view redraw when it changes.
-    @MainActor static func nsFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> NSFont? {
-        if let family = FontChoice.shared.interface, let font = pickedFont(family, size, weight) { return font }
-        let key = "\(size) \(weightValue(weight))"
-        if let font = dmSansFonts[key] { return font }
-        guard let base = NSFont(name: baseFontName, size: size) else { return nil }
-        let descriptor = base.fontDescriptor.addingAttributes([
-            NSFontDescriptor.AttributeName(kCTFontVariationAttribute as String): [
-                opticalSizeAxis: min(max(size, 9), 40),
-                weightAxis: weightValue(weight),
-            ],
-        ])
-        let font = NSFont(descriptor: descriptor, size: size) ?? base
-        dmSansFonts[key] = font
-        return font
+    @MainActor static func heading(_ size: CGFloat = 17) -> Font {
+        nsFont(size, .semibold, face: .heading).map(Font.init) ?? .system(size: size, weight: .semibold)
     }
 
-    /// DM Sans at each size and weight, built once: the default font is asked for on every redraw too.
-    @MainActor private static var dmSansFonts: [String: NSFont] = [:]
+    private struct FontKey: Hashable {
+        let face: Face
+        let size, weight: CGFloat
+    }
+
+    @MainActor private static var bundledFonts: [FontKey: NSFont] = [:]
+
+    /// Read the preference on every redraw, but resolve each variable instance only once.
+    @MainActor static func nsFont(_ size: CGFloat, _ weight: Font.Weight = .regular, face: Face = .body) -> NSFont? {
+        if let family = FontChoice.shared.interface, let font = pickedFont(family, size, weight) { return font }
+        let key = FontKey(face: face, size: size, weight: weightValue(weight))
+        if let font = bundledFonts[key] { return font }
+        let family = face == .heading ? FontChoice.heading : FontChoice.body
+        guard let base = NSFont(name: family, size: size) else { return nil }
+        // Hubot's first named instance is condensed. Match CSS normal width even on that instance.
+        var axes: [Int: CGFloat] = [0x77676874: key.weight] // wght
+        if face == .body { axes[0x77647468] = 100 } // wdth
+        let descriptor = base.fontDescriptor.addingAttributes([
+            NSFontDescriptor.AttributeName(kCTFontVariationAttribute as String): axes,
+        ])
+        let font = NSFont(descriptor: descriptor, size: size) ?? base
+        bundledFonts[key] = font
+        return font
+    }
 
     /// Every view asks on each redraw, so each size and weight is matched once per family.
     /// A miss is kept as nil too, or a picked font later removed from the Mac is looked up again on every redraw.
@@ -165,15 +188,18 @@ enum SidebarReveal: String, CaseIterable, Identifiable {
     }
 }
 
-/// Colors drawn on the sidebar background. Surfaces are black over it (white washed a colored
-/// sidebar out to grey); a near-black sidebar gets the same color lighter instead.
+/// Darken tiles to preserve a custom sidebar's hue. Lift them on near-black and neutral dark backgrounds.
 struct SidebarPalette {
     let ink: Color
     let isDark: Bool
     private let overlay: Color
     private let steps: (tile: Double, tileHover: Double, selection: Double)
 
-    /// Favorites, the mini player and the address field at rest.
+    /// The field and media controls stand apart from the favorite grid.
+    var surface: Color { isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.78) }
+    var edge: Color { ink.opacity(isDark ? 0.12 : 0.08) }
+
+    /// Favorites and the current tab.
     var tile: Color { overlay.opacity(steps.tile) }
     var hover: Color { tile }
     /// Half a resting favorite, so a hovered row never looks like the current tab.
@@ -193,7 +219,7 @@ struct SidebarPalette {
 
     /// Under this brightest channel a tile's 18 % black takes off under five 8-bit levels: the eye
     /// loses it. Luminance would call pure blue near-black.
-    private static let nearBlack = 0.1
+    private static let nearBlack = 0.11
     /// Under this brightest channel, hover's 12 % more black is under five levels: wider steps.
     private static let dim = 0.2
 
@@ -213,7 +239,8 @@ struct SidebarPalette {
         ink = isDark ? .white : Color(white: 0.1)
         if brightness < Self.nearBlack {
             overlay = tint
-            steps = (0.06, 0.11, 0.17)
+            // Keep the brightest neutral selection below 25% gray, including #1B1B1B.
+            steps = (0.05, 0.10, 0.15)
         } else {
             overlay = .black
             steps = brightness < Self.dim ? (0.22, 0.42, 0.66) : isDark ? (0.18, 0.3, 0.5) : (0.06, 0.1, 0.17)

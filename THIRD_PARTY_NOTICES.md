@@ -9,6 +9,9 @@ Lithium is under GPL-3.0 (see [`LICENSE`](LICENSE)). It bundles or links the wor
 | [marked](https://github.com/markedjs/marked) 18.0.14 | `Sources/Lithium/Resources/Scripts/marked.min.js` | [MIT](LICENSES/marked-MIT.md) |
 | [Mozilla Readability](https://github.com/mozilla/readability) 0.6.0 | the end of `Sources/Lithium/Resources/Scripts/reader.js` | [Apache-2.0](LICENSES/Readability-Apache-2.0.md), Copyright (c) 2010 Arc90 Inc |
 | [Phosphor Icons](https://phosphoricons.com) 2.1.1 | `Sources/Lithium/Resources/Icons` | [MIT](LICENSES/Phosphor-MIT.txt) |
+| [Astryx Neutral](https://github.com/meta/astryx) 0.7.25 | Theme values adapted in SwiftUI and CSS | [MIT](LICENSES/Astryx-MIT.txt) |
+| [Hubot Sans](https://github.com/github/hubot-sans) | `Sources/Lithium/Resources/Fonts` | [SIL Open Font License 1.1](LICENSES/HubotSans-OFL-1.1.txt) |
+| [Libre Franklin](https://github.com/googlefonts/Libre-Franklin) | `Sources/Lithium/Resources/Fonts` | [SIL Open Font License 1.1](LICENSES/LibreFranklin-OFL-1.1.txt) |
 | [DM Sans](https://github.com/googlefonts/dm-fonts) 4.004 | `Sources/Lithium/Resources/Fonts` | [SIL Open Font License 1.1](LICENSES/DMSans-OFL-1.1.txt) |
 | [AdGuard ExtendedCss](https://github.com/AdguardTeam/ExtendedCss) 2.1.1 | `Sources/Lithium/Resources/Scripts/extended-css.min.js` | GPL-3.0, Copyright (c) 2024 AdGuard |
 | [AdGuard Scriptlets](https://github.com/AdguardTeam/Scriptlets) 2.3.1 | `Sources/Lithium/Resources/Scripts/scriptlets.corelibs.json` | GPL-3.0 |

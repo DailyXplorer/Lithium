@@ -82,7 +82,7 @@ struct AddressBar: View {
     @State private var showsZoom = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
         HStack(spacing: 4) {
             if !isEditing, let tab, let scheme = tab.url?.scheme, ["http", "https"].contains(scheme) {
                 ConnectionButton(tab: tab, isSecure: tab.connection == .secure)
@@ -111,12 +111,13 @@ struct AddressBar: View {
         }
         .padding(.leading, 7)
         .padding(.trailing, 8)
-        .frame(height: 36)
+        .frame(height: 38)
         .anchorPreference(key: AddressBarBounds.self, value: .bounds) { $0 }
         .background(
             shape
-                .fill(isEditing ? Color(nsColor: .textBackgroundColor) : palette.field)
-                .shadow(color: .black.opacity(isEditing ? 0.12 : 0), radius: 2, y: 1)
+                .fill(isEditing ? Color(nsColor: .textBackgroundColor) : palette.surface)
+                .overlay(shape.strokeBorder(isEditing ? Color.accentColor : palette.edge, lineWidth: isEditing ? 1.5 : 1))
+                .shadow(color: .black.opacity(isEditing ? 0.1 : 0.04), radius: 2, y: 1)
         )
         .overlay {
             if let tab, !isEditing {
@@ -185,7 +186,7 @@ struct ShieldView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Protections").font(Theme.font(15, .semibold))
+                Text("Protections").font(Theme.heading())
                 Text(host).font(Theme.font(12)).foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
@@ -243,6 +244,7 @@ struct PageMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .accessibilityLabel("Page menu")
         .fixedSize()
         .opacity(0.85)
         .popover(item: $panel, arrowEdge: .top) { panel in
@@ -352,7 +354,7 @@ private struct AddressField: NSViewRepresentable {
         let font = Theme.nsFont(13) ?? NSFont.systemFont(ofSize: 13)
         if field.font != font { field.font = font }
         if !field.isEditing {
-            let placeholderColor = (onDarkBackground ? NSColor.white : NSColor(white: 0.1, alpha: 1)).withAlphaComponent(0.45)
+            let placeholderColor = (onDarkBackground ? NSColor.white : NSColor(white: 0.1, alpha: 1)).withAlphaComponent(0.64)
             let placeholder = NSAttributedString(
                 string: URLTextField.placeholder,
                 attributes: [.font: font, .foregroundColor: placeholderColor]

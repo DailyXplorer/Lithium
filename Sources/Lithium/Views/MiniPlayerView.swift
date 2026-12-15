@@ -14,7 +14,7 @@ struct MiniPlayer: View {
                 Artwork(image: media.artwork, tab: tab)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(media.title ?? tab.displayTitle)
-                        .font(Theme.font(12, .medium))
+                        .font(Theme.heading(13))
                     if let artist = media.artist {
                         Text(artist)
                             .font(Theme.font(11))
@@ -37,18 +37,21 @@ struct MiniPlayer: View {
             }
             .padding(.horizontal, 4)
             HStack(spacing: 4) {
-                PlayerButton(symbol: "backward.end.fill", size: 11, help: "Previous") { nowPlaying.previous() }
+                PlayerButton(icon: .previous, size: 15, help: "Previous") { nowPlaying.previous() }
                     .disabled(!media.hasPrevious)
-                PlayerButton(symbol: media.isPaused ? "play.fill" : "pause.fill", size: 15, help: media.isPaused ? "Play" : "Pause") {
+                PlayerButton(icon: media.isPaused ? .play : .pause, size: 18, help: media.isPaused ? "Play" : "Pause") {
                     nowPlaying.togglePlay()
                 }
-                PlayerButton(symbol: "forward.end.fill", size: 11, help: "Next") { nowPlaying.next() }
+                PlayerButton(icon: .next, size: 15, help: "Next") { nowPlaying.next() }
                     .disabled(!media.hasNext)
             }
             .frame(maxWidth: .infinity)
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.tile))
+        .background {
+            let card = RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
+            card.fill(palette.surface).overlay(card.strokeBorder(palette.edge))
+        }
     }
 }
 
@@ -105,7 +108,7 @@ private struct Progress: View {
 }
 
 private struct PlayerButton: View {
-    let symbol: String
+    let icon: Phosphor
     let size: CGFloat
     let help: String
     let action: () -> Void
@@ -115,11 +118,10 @@ private struct PlayerButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size))
-                .frame(width: 32, height: 26)
+            Icon(icon, size: size)
+                .frame(width: 40, height: 30)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
                         .fill(isHovered && isEnabled ? palette.hover : .clear)
                 )
                 .contentShape(Rectangle())
@@ -128,5 +130,6 @@ private struct PlayerButton: View {
         .opacity(isEnabled ? 0.85 : 0.3)
         .onHover { isHovered = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 }

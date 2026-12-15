@@ -32,7 +32,7 @@ struct FolderHeader: View {
                 .opacity(0.5)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.elementRadius, style: .continuous)
                 .strokeBorder(palette.ink.opacity(isTargeted ? 0.45 : 0), lineWidth: 2)
         }
         .simultaneousGesture(TapGesture(count: 2).onEnded { startRenaming() })

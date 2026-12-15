@@ -51,7 +51,7 @@ final class InternalSchemeHandler: NSObject, WKURLSchemeHandler {
         respond(task, url: url, data: data, fileExtension: fileExtension)
     }
 
-    private static let mimeTypes = ["woff2": "font/woff2"]
+    private static let mimeTypes = ["woff2": "font/woff2", "ttf": "font/ttf"]
 
     private func respond(_ task: any WKURLSchemeTask, url: URL, data: Data, fileExtension: String) {
         let type = Self.mimeTypes[fileExtension] ?? UTType(filenameExtension: fileExtension)?.preferredMIMEType ?? "application/octet-stream"
@@ -79,7 +79,13 @@ final class InternalSchemeHandler: NSObject, WKURLSchemeHandler {
         case ("agents", nil): bundle.url(forResource: "agents", withExtension: "html", subdirectory: "Pages")
         case (_, "style.css"): bundle.url(forResource: "lithium", withExtension: "css", subdirectory: "Pages")
         case (_, "pages.js"): bundle.url(forResource: "pages", withExtension: "js", subdirectory: "Pages")
-        case (_, "font"): bundle.url(forResource: "DMSans", withExtension: "woff2")
+        case (_, "font"):
+            switch parts.dropFirst().first {
+            case "HubotSans.ttf": bundle.url(forResource: "HubotSans", withExtension: "ttf")
+            case "LibreFranklin.ttf": bundle.url(forResource: "LibreFranklin", withExtension: "ttf")
+            case "DMSans.woff2": bundle.url(forResource: "DMSans", withExtension: "woff2")
+            default: nil
+            }
         case (_, "icon"): parts.count == 2 ? bundle.url(forResource: parts[1], withExtension: "svg") : nil
         case (_, "app-icon"): bundle.url(forResource: "AppIcon", withExtension: "png", subdirectory: "Pages")
         default: nil
@@ -89,10 +95,11 @@ final class InternalSchemeHandler: NSObject, WKURLSchemeHandler {
         return (data, file.pathExtension)
     }
 
-    /// The interface font for Lithium's pages; nothing for DM Sans, which the style sheet already names.
+    /// All internal pages start with the same preference. Settings can change it without a reload.
     static func interfaceFontCSS(_ family: String?) -> String {
         guard let family else { return "" }
-        return #"body { font-family: "\#(family.replacingOccurrences(of: "\"", with: ""))", "DM Sans", -apple-system, sans-serif; }"#
+        let name = family.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return #"body { --body: "\#(name)", "Hubot Sans", sans-serif; --heading: "\#(name)", "Libre Franklin", sans-serif; }"#
     }
 }
 
@@ -128,6 +135,8 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             defaults.set(value as? Bool ?? true, forKey: Preference.miniPlayer)
         case "setTabUsage":
             defaults.set(value as? Bool ?? true, forKey: Preference.tabUsage)
+        case "resetSidebarColor":
+            defaults.removeObject(forKey: Preference.sidebarColor)
         case "setSidebarColor":
             if let hex = Self.hex(value) { defaults.set(hex, forKey: Preference.sidebarColor) }
         case "pickColor":
@@ -503,12 +512,12 @@ final class InternalBridge: NSObject, WKScriptMessageHandlerWithReply {
             "appearance": [
                 "sidebarStyle": defaults.string(forKey: Preference.sidebarStyle) ?? SidebarStyle.solid.rawValue,
                 "sidebarColor": defaults.string(forKey: Preference.sidebarColor) ?? Theme.defaultSidebarHex,
-                "defaultColor": Theme.defaultSidebarHex,
+                "automaticColor": defaults.string(forKey: Preference.sidebarColor) == nil,
                 "sidebarReveal": defaults.string(forKey: Preference.sidebarReveal) ?? SidebarReveal.normal.rawValue,
                 "miniPlayer": NowPlaying.isEnabled,
                 "tabUsage": defaults.object(forKey: Preference.tabUsage) as? Bool ?? true,
                 "websiteFont": PageStyle.usesFontEverywhere,
-                "interfaceFont": FontChoice.shared.interface ?? FontChoice.dmSans,
+                "interfaceFont": FontChoice.shared.interface ?? FontChoice.body,
                 // Empty while websites follow the interface font.
                 "websiteFamily": FontChoice.shared.website ?? "",
                 "websiteFontName": PageStyle.websiteFamily,

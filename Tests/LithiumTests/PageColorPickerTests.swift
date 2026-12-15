@@ -155,5 +155,10 @@ struct PageColorPickerTests {
         }
         #expect(shown == "#123456")
         #expect(UserDefaults.standard.string(forKey: Preference.sidebarColor) == "#123456")
+        _ = try await webView.evaluateJavaScript("document.querySelector('#swatches .automatic').click()")
+        for _ in 0..<50 where UserDefaults.standard.object(forKey: Preference.sidebarColor) != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(UserDefaults.standard.object(forKey: Preference.sidebarColor) == nil)
     }
 }

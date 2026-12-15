@@ -67,7 +67,7 @@ private struct DownloadsList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Downloads").font(Theme.font(15, .semibold))
+                Text("Downloads").font(Theme.heading())
                 Text(subtitle).font(Theme.font(12)).foregroundStyle(.secondary)
             }
             if !downloads.items.isEmpty {

@@ -89,7 +89,7 @@ private struct SplitPaneFrame<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.containerRadius, style: .continuous)
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(shape)

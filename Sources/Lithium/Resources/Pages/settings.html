@@ -23,7 +23,19 @@
   table { width: 100%; border-collapse: collapse; }
   th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .08em; padding: 0 0 8px; }
   td { padding: 12px 0; border-top: 1px solid var(--line); }
-  td.host { font-weight: 550; }
+  td.host { font-weight: 550; overflow-wrap: anywhere; }
+  td .kind { display: none; }
+  #permission-list { container-type: inline-size; }
+  /* Reflow the same controls. A host and its four decisions cannot share a narrow row. */
+  @container (max-width: 580px) {
+    table, tbody { display: block; }
+    thead { display: none; }
+    tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); }
+    td { padding: 0; border: 0; }
+    td.host { grid-column: 1 / -1; }
+    td .kind { display: block; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+    td .select, td select { width: 100%; }
+  }
   td.host a { color: inherit; text-decoration: none; }
   .about { display: flex; align-items: center; gap: 18px; padding: 28px 0 8px; }
   .about img { width: 64px; height: 64px; }
@@ -38,10 +50,14 @@
   .extension .title { display: flex; align-items: center; gap: 10px; }
   .extension img { width: 24px; height: 24px; flex: none; }
   .extension .actions { display: flex; align-items: center; gap: 10px; }
-  /* Five choices: at 11px they stood 1.5px past their row in the narrowest window. */
-  #start-kind button { padding: 5px 10px; }
+  /* The five start backgrounds share a row even at the minimum window width. */
+  #start-kind button { padding: 4px 8px; }
   #site-font-site { flex: 1; min-width: 0; }
-  .font-picker { min-width: 220px; }
+  .font-picker { min-width: 220px; max-width: 100%; }
+  .row:has(.font-picker), .row:has(.swatches), .extension { flex-wrap: wrap; row-gap: 10px; }
+  .row:has(.font-picker) > :first-child { flex: 1 1 175px; }
+  #site-host, .hint { overflow-wrap: anywhere; }
+  .select:has(.font-picker) { max-width: 100%; }
   .sample { font-size: 13px; }
   .snippet > div { min-width: 0; }
   .actions { display: flex; align-items: center; gap: 10px; }
@@ -50,7 +66,7 @@
   .filter-list .failed { color: var(--danger); }
   .error { color: var(--danger); }
   #my-filters { display: block; width: 100%; min-height: 180px; margin-top: 12px; padding: 10px 12px; resize: vertical;
-    border: 1px solid var(--line); border-radius: 9px; background: none; color: inherit; outline: none;
+    border: 1px solid var(--line); border-radius: var(--radius-element); background: none; color: inherit; outline: none;
     font: 12.5px/1.6 ui-monospace, Menlo, monospace; transition: border-color .12s; }
   #my-filters:focus { border-color: var(--accent); }
   .filter-save { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
@@ -62,13 +78,12 @@
   /* A text button, in the disclosure's look. */
   .more { border: 0; background: none; padding: 4px 0; cursor: pointer; color: var(--faint); font-size: 13px; font-weight: 500; }
   .more:hover { color: var(--ink); }
-  .more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #never-saved-section { margin-top: 32px; }
   #never-saved { color: var(--ink); font-size: 14px; }
   .account .title { overflow-wrap: anywhere; }
   .account .secret { font: 12.5px ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text; }
   .account-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
-  .account-edit input { flex: 1 1 160px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; height: 37px; padding: 0 12px;
+  .account-edit input { flex: 1 1 160px; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-element); height: var(--control-height); padding: 0 12px;
     background: none; color: inherit; font: inherit; outline: none; }
   .account-edit input:focus { border-color: var(--accent); }
   .snippet code { display: block; margin-top: 6px; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--muted);
@@ -380,6 +395,9 @@
       <li><span>EasyList Cookie List</span><span>CC BY 3.0</span></li>
       <li><span>Mozilla Readability</span><span>Apache-2.0</span></li>
       <li><span>Phosphor Icons</span><span>MIT</span></li>
+      <li><span>Astryx Neutral</span><span>MIT</span></li>
+      <li><span>Hubot Sans</span><span>SIL OFL</span></li>
+      <li><span>Libre Franklin</span><span>SIL OFL</span></li>
       <li><span>DM Sans</span><span>SIL OFL</span></li>
     </ul>
   </section>
@@ -418,7 +436,11 @@
     const id = siteHost() ? 'site' : (location.hash || '#appearance').slice(1);
     const navID = id === 'site' ? 'permissions' : id === 'filters' ? 'privacy' : id;
     document.querySelectorAll('section').forEach((s) => s.classList.toggle('active', s.id === id));
-    document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + navID));
+    document.querySelectorAll('nav a').forEach((a) => {
+      const current = a.getAttribute('href') === '#' + navID;
+      a.classList.toggle('active', current);
+      a.setAttribute('aria-current', current ? 'page' : 'false');
+    });
     if (id === 'site') {
       if (lastState) render(lastState);
       call('site', siteHost()).then(renderSite);
@@ -562,6 +584,7 @@
     const unsetLabel = inheritedDeny ? 'Blocked (host)' : 'Ask';
     const options = isOrigin(origin) ? [['', unsetLabel], ['allow', 'Allow'], ['deny', 'Block']] : [['', 'Ask'], ['deny', 'Block']];
     const select = el('select', {}, options.map(([value, label]) => el('option', { value, textContent: label })));
+    select.setAttribute('aria-label', KINDS.find(([id]) => id === kind)[1] + ' on ' + origin);
     select.value = decision || '';
     select.onchange = () => call('setPermission', { origin, kind, decision: select.value }).then(render);
     return el('span', { className: 'select' }, [select]);
@@ -586,8 +609,11 @@
     return `${done} ${new Date(ms).toLocaleDateString('en', { dateStyle: 'medium' })}`;
   };
 
-  const DM_SANS = 'DM Sans';
-  const fontStack = (family) => family === DM_SANS ? `"${DM_SANS}"` : `"${family.replace(/"/g, '')}", "${DM_SANS}", sans-serif`;
+  const BODY = 'Hubot Sans', HEADING = 'Libre Franklin';
+  const fontStack = (family, fallback = BODY) => {
+    const names = family && family !== fallback ? [family, fallback] : [fallback];
+    return names.map((name) => JSON.stringify(name)).join(', ') + ', sans-serif';
+  };
   const fontOption = (value, label = value) => {
     const option = el('option', { value, textContent: label });
     if (value) option.style.fontFamily = fontStack(value);
@@ -601,8 +627,8 @@
   };
   // Hundreds of families, each in its own face: listed once, when the page opens.
   const listFonts = (families) => {
-    $('#interface-font').replaceChildren(...families.map((family) => fontOption(family)));
-    $('#website-family').replaceChildren(fontOption('', 'Same as interface'), ...families.map((family) => fontOption(family)));
+    $('#interface-font').replaceChildren(fontOption(BODY), ...families.map((family) => fontOption(family)));
+    $('#website-family').replaceChildren(fontOption('', 'Automatic'), ...families.map((family) => fontOption(family)));
     if (lastState) render(lastState);
   };
 
@@ -612,11 +638,15 @@
 
     document.querySelectorAll('#style button').forEach((b) => b.classList.toggle('on', b.dataset.value === appearance.sidebarStyle));
     $('#color-row').style.display = appearance.sidebarStyle === 'solid' ? '' : 'none';
-    $('#color-hex').textContent = appearance.sidebarColor;
+    $('#color-hex').textContent = appearance.automaticColor ? 'Automatic' : appearance.sidebarColor;
     document.querySelectorAll('#reveal button').forEach((b) => b.classList.toggle('on', b.dataset.value === appearance.sidebarReveal));
     $('#mini-player').checked = appearance.miniPlayer;
     $('#tab-usage').checked = appearance.tabUsage;
-    document.body.style.fontFamily = appearance.interfaceFont === DM_SANS ? '' : fontStack(appearance.interfaceFont);
+    // Set both even on reset, overriding the family the page had when it first opened.
+    const custom = appearance.interfaceFont === BODY ? null : appearance.interfaceFont;
+    document.body.style.setProperty('--body', fontStack(custom));
+    document.body.style.setProperty('--heading', fontStack(custom, HEADING));
+    $('#website-family').options[0].textContent = custom ? 'Same as interface' : 'Default (DM Sans)';
     pickFont($('#interface-font'), appearance.interfaceFont, appearance.interfaceFont);
     pickFont($('#website-family'), appearance.websiteFamily, appearance.websiteFontName);
     $('#interface-sample').style.fontFamily = fontStack(appearance.interfaceFont);
@@ -642,8 +672,11 @@
       return el('div', { className: 'row' }, [el('div', { className: 'title', textContent: site }), button]);
     }) : [el('div', { className: 'empty', textContent: 'No sites. Pages on this Mac always keep theirs.' })]));
     $('#swatches').querySelectorAll('.swatch').forEach((s) => s.remove());
-    [appearance.defaultColor, ...SWATCHES.filter((c) => c !== appearance.defaultColor)].forEach((color) => {
-      const swatch = el('button', { className: 'swatch' + (color.toUpperCase() === appearance.sidebarColor.toUpperCase() ? ' on' : ''), title: color });
+    const automatic = el('button', { className: 'swatch automatic' + (appearance.automaticColor ? ' on' : ''), title: 'Follow system appearance' });
+    automatic.onclick = () => call('resetSidebarColor').then(render);
+    $('#swatches').insertBefore(automatic, $('#custom-color'));
+    SWATCHES.forEach((color) => {
+      const swatch = el('button', { className: 'swatch' + (!appearance.automaticColor && color.toUpperCase() === appearance.sidebarColor.toUpperCase() ? ' on' : ''), title: color });
       swatch.style.background = color;
       swatch.onclick = () => call('setSidebarColor', color).then(render);
       $('#swatches').insertBefore(swatch, $('#custom-color'));
@@ -669,10 +702,11 @@
     $('#start-image').textContent = start.hasImage ? 'Change…' : 'Choose…';
 
     $('#engines').replaceChildren(...search.engines.map((engine) => {
-      const row = el('div', { className: 'row choice' + (engine.id === search.engine ? ' on' : '') }, [
+      const row = el('button', { type: 'button', className: 'row choice' + (engine.id === search.engine ? ' on' : '') }, [
         el('div', {}, [el('div', { className: 'title', textContent: engine.name }), el('div', { className: 'hint', textContent: engine.host })]),
         el('span', { className: 'radio' }),
       ]);
+      row.setAttribute('aria-pressed', String(engine.id === search.engine));
       row.onclick = () => call('setSearchEngine', engine.id).then(render);
       return row;
     }));
@@ -694,7 +728,7 @@
       button.onclick = () => call('enableProtections', entry.value).then(render);
       const title = el('div', { className: 'title', textContent: entry.host });
       return el('div', { className: 'row' }, [entry.hint ? el('div', {}, [title, el('div', { className: 'hint', textContent: entry.hint })]) : title, button]);
-    }) : [el('div', { className: 'empty', textContent: 'No sites. Use Site Protections in the ⋯ menu.' })]));
+    }) : [el('div', { className: 'empty', textContent: 'No sites. Choose Site Protections in the page menu.' })]));
 
     $('#allowed-pages').replaceChildren(...(protections.allowedPages.length ? protections.allowedPages.map((host) => {
       const button = el('button', { className: 'button', textContent: 'Remove' });
@@ -713,7 +747,7 @@
         const legacyHost = isOrigin(origin) ? legacyByHost[entry.host] : null;
         return el('tr', {}, [
           el('td', { className: 'host' }, [el('a', { href: `#site/${encodeURIComponent(origin)}`, textContent: label })]),
-          ...KINDS.map(([kind]) => el('td', {}, [permissionSelect(origin, kind, entry[kind], !entry[kind] && legacyHost?.[kind] === 'deny')])),
+          ...KINDS.map(([kind, name]) => el('td', {}, [el('span', { className: 'kind', textContent: name }), permissionSelect(origin, kind, entry[kind], !entry[kind] && legacyHost?.[kind] === 'deny')])),
         ]);
       })),
     ]) : el('div', { className: 'empty', textContent: 'No site has asked yet.' }));

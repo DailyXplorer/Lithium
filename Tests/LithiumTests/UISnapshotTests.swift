@@ -50,7 +50,7 @@ struct UISnapshotTests {
         let work = Space(id: UUID(), name: "Work", color: Space.colors[1], icon: Phosphor.folder.rawValue, separatesData: true)
         for (name, isNew) in [("new", true), ("edit", false)] {
             for isDark in [false, true] {
-                let editor = SpaceEditor(space: work, isNew: isNew, save: { _ in }, close: {})
+                let editor = SpaceEditor(space: work, isNew: isNew, catalog: SpaceIconCatalog.load(), save: { _ in }, close: {})
                 try render(editor, isDark: isDark).write(to: directory.appending(path: "space-editor-\(name)-\(isDark ? "dark" : "light").png"))
             }
         }
@@ -154,8 +154,7 @@ struct UISnapshotTests {
         defer { window.contentView = nil }
         webView.load(URLRequest(url: URL(string: "lithium://settings#appearance")!))
         #expect(await poll(15) { (try? await webView.evaluateJavaScript("document.querySelector('#version')?.textContent ?? ''") as? String)?.isEmpty == false })
-        // A window never shown doesn't run the page's entrance animation, which starts transparent,
-        // nor the switches' transitions, which stay at their start.
+        // A window never shown can leave switches at the start of their transition.
         _ = try await webView.evaluateJavaScript("document.head.append(Object.assign(document.createElement('style'), { textContent: '*, *::after { animation: none !important; transition: none !important }' }))")
 
         let sections: [(name: String, hash: String, script: String?)] = [
@@ -168,7 +167,7 @@ struct UISnapshotTests {
             ("max", "max", nil), ("agents", "agents", nil), ("permissions", "permissions", nil), ("advanced", "advanced", nil),
             ("site", "site/www.example.com", nil), ("about", "about", nil),
             // The segmented controls at the narrowest a tab gets: the smallest window with the sidebar.
-            ("appearance-narrow", "appearance", nil), ("advanced-narrow", "advanced", nil),
+            ("appearance-narrow", "appearance", nil), ("advanced-narrow", "advanced", nil), ("permissions-narrow", "permissions", nil),
             // Last: the page keeps the interface font it picked.
             ("appearance-interface-font", "appearance", "render({ ...lastState, appearance: { ...lastState.appearance, interfaceFont: 'Avenir Next' } })"),
         ]
@@ -304,7 +303,7 @@ struct UISnapshotTests {
         await browser.setAgentAccess(true)
         func shoot(_ name: String) throws {
             for isDark in [false, true] {
-                let palette = SidebarPalette(style: .solid, colorHex: Theme.defaultSidebarHex, scheme: isDark ? .dark : .light)
+                let palette = SidebarPalette(style: .solid, colorHex: isDark ? Theme.darkSidebarHex : Theme.defaultSidebarHex, scheme: isDark ? .dark : .light)
                 let bar = SidebarToolBar(tab: browser.windows[0].selectedTab)
                     .foregroundStyle(palette.ink)
                     .environment(\.sidebarPalette, palette)
@@ -416,9 +415,10 @@ struct UISnapshotTests {
         browser.toggleFolder(reading.id)
         browser.select(docs)
         for isDark in [false, true] {
-            let hex = isDark ? "#2B2D42" : Theme.defaultSidebarHex
+            let hex = isDark ? Theme.darkSidebarHex : Theme.defaultSidebarHex
             let palette = SidebarPalette(style: .solid, colorHex: hex, scheme: isDark ? .dark : .light)
             let sidebar = SidebarView()
+                .environment(TabHover())
                 .environment(browser).environment(browser.windows[0])
                 .environment(\.sidebarPalette, palette)
                 .foregroundStyle(palette.ink)
@@ -568,10 +568,10 @@ final class SampleBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     static let state: [String: Any] = [
         "appearance": [
-            "sidebarStyle": "solid", "sidebarColor": "#D5DAF5", "defaultColor": "#D5DAF5", "sidebarReveal": "normal",
+            "sidebarStyle": "solid", "sidebarColor": Theme.defaultSidebarHex, "automaticColor": true, "sidebarReveal": "normal",
             "miniPlayer": true, "tabUsage": true, "websiteFont": true, "readerButton": true,
             "translateOffer": true, "translateLanguages": [["code": "de", "name": "German"]], "translateSites": ["example.net"],
-            "interfaceFont": "DM Sans", "websiteFamily": "Georgia", "websiteFontName": "Georgia", "siteFontDomains": ["example.org"],
+            "interfaceFont": "Hubot Sans", "websiteFamily": "Georgia", "websiteFontName": "Georgia", "siteFontDomains": ["example.org"],
             "startPage": ["background": "gradient", "color": "#2B2D42", "gradientFrom": "#1F3A5F", "gradientTo": "#3D2C4E", "hasImage": false] as [String: Any],
         ] as [String: Any],
         "search": [

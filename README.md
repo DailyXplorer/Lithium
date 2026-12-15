@@ -11,9 +11,9 @@ A light, native macOS browser built on the system's WebKit (SwiftUI + WKWebView)
 
 ![Lithium's window: favorites, a folder of tabs and a music player in the sidebar, an article in the page](docs/images/window-light.jpg)
 
-| At night, on a dark sidebar | Two tabs side by side | The reader |
+| Appearance in dark mode | Two tabs side by side | The reader |
 |---|---|---|
-| ![An album's page in Lithium's window, dark, framed by the app's own screenshot tool](docs/images/window-dark.jpg) | ![An essay and its documentation side by side in one window](docs/images/split-view.jpg) | ![The essay in the reader: its text alone](docs/images/reader.jpg) |
+| ![Lithium's appearance settings and sidebar in dark mode](docs/images/window-dark.jpg) | ![An essay and its documentation side by side in one window](docs/images/split-view.jpg) | ![The essay in the reader: its text alone](docs/images/reader.jpg) |
 
 These pictures are generated, not taken from anyone's browsing. `ShowcaseShots` draws Lithium's real window off screen, in an empty profile, and loads real sites in it. The sites, their logos and what they show belong to their owners.
 
@@ -74,9 +74,15 @@ Lithium shows up in Finder's Open With menu for Markdown and PDF files, without 
 
 A local file gets read access to its own folder, so relative images and links to neighbouring files work.
 
-## DM Sans on every site
+## Appearance
 
-Websites render in DM Sans instead of their own fonts (Settings › Appearance, on by default). Elements whose own font is an icon font (Font Awesome, Material Symbols, Glyphicons, or any font drawing Private Use Area glyphs), a monospace font or a math font keep it, along with everything inside them. `Resources/Scripts/page-font.js` finds them by briefly lifting the override on new content and reading the font the site chose, before it paints. The first pass covers everything the page has parsed so far. Lithium watches for changes from that pass on. Websites get the bundled TTF to avoid decompressing it on each load. The reader and Lithium's own pages use the smaller WOFF2 made by `scripts/make-web-font.py`.
+Lithium adapts [Astryx Neutral](https://astryx.atmeta.com/themes) to SwiftUI, AppKit, and its internal pages. It bundles variable Libre Franklin for headings, Hubot Sans for text, and Phosphor icons. The sidebar follows the light or dark appearance of macOS. In **Settings › Appearance**, choose a color or select the split black and white swatch to follow macOS again. A space with its own color keeps it.
+
+Select a different **Interface** font to use it for both headings and text. Select **Hubot Sans** to restore the default pair. Websites follow a custom interface font unless you set a separate **Website font**.
+
+## Website fonts
+
+Websites use DM Sans by default. You can turn off the override in **Settings › Appearance**. Elements whose own font is an icon font (Font Awesome, Material Symbols, Glyphicons, or any font drawing Private Use Area glyphs), a monospace font or a math font keep it, along with everything inside them. `Resources/Scripts/page-font.js` finds them by briefly lifting the override on new content and reading the font the site chose, before it paints. The first pass covers everything the page has parsed so far. Lithium watches for changes from that pass on. Websites get the bundled TTF to avoid decompressing it on each load. The reader and Markdown documents use the smaller WOFF2 made by `scripts/make-web-font.py`.
 
 ## Sleeping tabs
 
@@ -153,4 +159,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to open a pull request, the code 
 
 ## License
 
-GPL-3.0 (see `LICENSE`). Lithium bundles GPL-3.0 components: AdGuard SafariConverterLib, Scriptlets and ExtendedCss, and uBlock Origin's filter lists and scriptlets. It also bundles [marked](https://github.com/markedjs/marked) (MIT) and Mozilla's [Readability](https://github.com/mozilla/readability) (Apache-2.0, at the end of `reader.js`). Icons are [Phosphor](https://phosphoricons.com) (MIT). The DM Sans font is under the SIL Open Font License. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each component with its version and its license text.
+GPL-3.0 (see `LICENSE`). Lithium bundles GPL-3.0 components: AdGuard SafariConverterLib, Scriptlets and ExtendedCss, and uBlock Origin's filter lists and scriptlets. It also bundles [marked](https://github.com/markedjs/marked) (MIT) and Mozilla's [Readability](https://github.com/mozilla/readability) (Apache-2.0, at the end of `reader.js`). Icons are [Phosphor](https://phosphoricons.com) (MIT). Hubot Sans, Libre Franklin, and DM Sans use the SIL Open Font License. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each component with its version and its license text.

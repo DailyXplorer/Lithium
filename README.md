@@ -76,6 +76,8 @@ A local file gets read access to its own folder, so relative images and links to
 
 ## Appearance
 
+Settings, History and the agent log share one evenly spaced navigation list. In narrow windows it shows icons only. In short windows you can scroll to reach every section.
+
 Lithium adapts [Astryx Neutral](https://astryx.atmeta.com/themes) to SwiftUI, AppKit, and its internal pages. It bundles variable Libre Franklin for headings, Hubot Sans for text, and Phosphor icons. The sidebar follows the light or dark appearance of macOS. In **Settings › Appearance**, choose a color or select the split black and white swatch to follow macOS again. A space with its own color keeps it.
 
 Select a different **Interface** font to use it for both headings and text. Select **Hubot Sans** to restore the default pair. Websites follow a custom interface font unless you set a separate **Website font**.

@@ -6,6 +6,53 @@ import WebKit
 @testable import Lithium
 
 struct NowPlayingTests {
+    @Test func aDelayedReceiverCanStillVerifyTheSender() throws {
+        let server = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(server >= 0)
+        defer { close(server) }
+        let path = "/tmp/notchord-\(getuid())-\(getpid()).sock"
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t($0.pointee.sa_len)) }
+        }
+        try #require(bound == 0)
+        defer { unlink(path) }
+        try #require(listen(server, 1) == 0)
+        let message = Data("null".utf8)
+        DispatchQueue.global().async { MediaSitePublisher.deliver(message, to: getpid()) }
+        var wait = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
+        try #require(poll(&wait, 1, 1000) > 0)
+        // A busy receiver can accept after the sender has finished writing.
+        usleep(20_000)
+        let client = accept(server, nil, nil)
+        try #require(client >= 0)
+        defer { close(client) }
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout.size(ofValue: pid))
+        try #require(getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 && pid == getpid())
+        var bytes = [UInt8](repeating: 0, count: 8)
+        let count = recv(client, &bytes, bytes.count, MSG_DONTWAIT)
+        try #require(count == message.count)
+        #expect(Data(bytes.prefix(count)) == message)
+    }
+
+    @Test func siteMessageContainsOnlyTheHostAndTrackFingerprint() throws {
+        let site = try #require(MediaSitePublisher.Site(origin: "https://Music.Example.com/song?token=private", title: " Track "))
+        let data = try JSONEncoder().encode(site)
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+        #expect(Set(fields.keys) == ["host", "titleHash"])
+        #expect(fields["host"] == "music.example.com")
+        #expect(site.titleHash.count == 32)
+        #expect(site == MediaSitePublisher.Site(origin: "https://music.example.com", title: "Track"))
+        #expect(site != MediaSitePublisher.Site(origin: "https://music.example.com", title: "Other"))
+        #expect(MediaSitePublisher.Site(origin: nil, title: "Track") == nil)
+        #expect(MediaSitePublisher.Site(origin: "file://example.com/song", title: "Track") == nil)
+        #expect(MediaSitePublisher.Site(origin: "https://example.com", title: "  ") == nil)
+    }
+
     @Test func formatsTimes() {
         #expect(PlaybackTime.format(0) == "0:00")
         #expect(PlaybackTime.format(75.9) == "1:15")
@@ -121,6 +168,23 @@ struct NowPlayingTests {
 @MainActor
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
 struct NowPlayingBrowserTests {
+    @Test func onlyRegularTabsExposeACommittedMediaOrigin() async throws {
+        let browser = Browser()
+        let regular = browser.newTab()
+        let hidden = browser.newTab(privateStore: .nonPersistent())
+        for tab in [regular, hidden] {
+            #expect(tab.playbackOrigin == nil)
+            let view = tab.webView
+            view.loadHTMLString("<title>Player</title>", baseURL: URL(string: "https://music.example.com/track?private=1"))
+            for _ in 0..<100 where view.isLoading || view.title != "Player" {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try #require(view.title == "Player")
+        }
+        #expect(regular.playbackOrigin == "https://music.example.com")
+        #expect(hidden.playbackOrigin == nil)
+    }
+
     @Test func followsTheLastTabThatPlayed() {
         let browser = Browser()
         let (first, second) = (browser.newTab(), browser.newTab())

@@ -108,6 +108,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
 
     private(set) var tab: Tab?
     private(set) var media: Media?
+    @ObservationIgnored private let mediaSite = MediaSitePublisher()
     @ObservationIgnored private var frame: Frame?
     /// The page's own last word, which `media` may contradict while a toggle settles.
     @ObservationIgnored private var reported: Media?
@@ -275,10 +276,15 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
                 // A pause before WebKit hears the tab (a source swapped, an ad) keeps the claim.
                 unpaused = nil
             }
+            let changedSiteOrTrack = self.tab !== tab || reported?.title != media.title
             self.tab = tab
             self.frame = frame
             reported = media
             self.media = settled(media)
+            // Progress reports must not wake a second app. WebKit sends its own position updates.
+            if changedSiteOrTrack {
+                mediaSite.update(origin: tab.playbackOrigin, title: media.title ?? tab.title)
+            }
         } else if holds {
             // The other frames' sounds still wait.
             let waiting = unproven[key]
@@ -417,6 +423,7 @@ final class NowPlaying: NSObject, WKScriptMessageHandler {
             hushed[key] = nil
         }
         guard tab === self.tab else { return }
+        mediaSite.clear()
         self.tab = nil
         unpaused = nil
         frame = nil

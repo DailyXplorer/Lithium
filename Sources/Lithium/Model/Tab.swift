@@ -117,6 +117,8 @@ final class Tab: NSObject, Identifiable {
     /// address as soon as it starts loading, while the frames still are the old page's.
     @ObservationIgnored private var shownHost: String?
     @ObservationIgnored private var shownOrigin: String?
+    /// During a provisional load, only the committed document still owns the media.
+    var playbackOrigin: String? { isEphemeral ? nil : shownOrigin }
     /// `load` names the address before WebKit starts on it: the page shown stays until the next commits.
     @ObservationIgnored private var isStartingLoad = false
 

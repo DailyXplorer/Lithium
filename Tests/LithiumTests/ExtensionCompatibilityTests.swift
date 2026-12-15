@@ -56,6 +56,109 @@ struct ExtensionCompatibilityTests {
         return try Data(contentsOf: zip)
     }
 
+    @Test func sessionRulesWithAlternativesKeepTheirIdentity() async throws {
+        var files = Self.files
+        files["manifest.json"] = files["manifest.json"]?.replacingOccurrences(of: "notifications", with: "declarativeNetRequest")
+        files["background/background.js"] = #"""
+            const api = browser.declarativeNetRequest;
+            const check = async () => {
+                const condition = { regexFilter: '^https://(?:www.)?(?:example.com|example.org)/(?:news|blog)/(?:text|image).*', resourceTypes: ['sub_frame'] };
+                const action = { type: 'redirect', redirect: { transform: { queryTransform: { addOrReplaceParams: [{ key: 'lang', value: 'en' }] } } } };
+                const first = { id: 1, action, condition };
+                const other = { id: 2, action: { type: 'block' }, condition: { urlFilter: 'other.js' } };
+                // WebKit copies the batch when called. Its caller may immediately reuse the array.
+                const batch = [first, other];
+                const updating = api.updateSessionRules({ removeRuleIds: [1, 2], addRules: batch });
+                batch.length = 0;
+                await updating;
+                const added = await api.getSessionRules();
+                if (added.length !== 2 || added.find(r => r.id === 1)?.condition.regexFilter !== condition.regexFilter)
+                    return 'unexpected rules ' + JSON.stringify(added);
+                // The largest Chrome ID is still the extension's to use.
+                await api.updateSessionRules({ addRules: [{ ...other, id: 2147483647 }] });
+                await api.updateSessionRules({ removeRuleIds: [1, 2147483647], addRules: [first] });
+                await api.updateSessionRules({ removeRuleIds: [1] });
+                const left = await api.getSessionRules();
+                if (left.length !== 1 || left[0].id !== 2) return 'incorrect removal ' + JSON.stringify(left);
+                const invalid = { ...first, condition: { regexFilter: '(?:news|blog)+' } };
+                try {
+                    return await new Promise(resolve => chrome.declarativeNetRequest.updateSessionRules({addRules: [invalid]}, () =>
+                        resolve(chrome.runtime.lastError ? 'ok' : 'missing callback error')));
+                } catch (error) {
+                    return String(error).includes('regexFilter') ? 'ok' : String(error);
+                }
+            };
+            const result = check().catch(error => String(error));
+            chrome.runtime.onMessage.addListener((message, sender, reply) => {
+                result.then(answer => reply('pong ' + answer)); return true;
+            });
+            """#
+        let browser = Browser()
+        await browser.extensions.waitUntilLoaded()
+        try await browser.extensions.install(archive: try archive(files), id: id)
+        let tab = browser.newTab()
+        defer { browser.close(tab) }
+        tab.webView.loadHTMLString("<!doctype html><title>Page</title>", baseURL: URL(string: "https://example.com/")!)
+        let response = try await reply(in: tab)
+        await browser.extensions.remove(id: id)
+        #expect(response == "pong ok")
+    }
+
+    /// Exercise actual requests as well as getSessionRules. A leftover branch after removal
+    /// would still block the page even if the extension could no longer see that rule.
+    @Test func sessionRuleAlternativesMatchOnlyTheirPathsAndAllGoAwayTogether() async throws {
+        var files = Self.files
+        files["manifest.json"] = files["manifest.json"]?.replacingOccurrences(of: "notifications", with: "declarativeNetRequest")
+        files["background/background.js"] = #"""
+            const api = chrome.declarativeNetRequest;
+            const block = (id, regexFilter) => ({ id, action: {type: 'block'}, condition: { regexFilter } });
+            const ready = api.updateSessionRules({ addRules: [
+                block(1, '/docs/(?:news|blog)/(?:text|image)$'), block(2147483647, '/other$')
+            ] });
+            chrome.runtime.onMessage.addListener((message, sender, reply) => {
+                if (message.name === 'remove') {
+                    api.updateSessionRules({removeRuleIds: [1]}, () => reply('removed'));
+                } else {
+                    ready.then(() => reply('pong ready'), error => reply('pong ' + error));
+                }
+                return true;
+            });
+            """#
+        files["content.js"] = (Self.files["content.js"] ?? "") + """
+            document.addEventListener('removeRule', () => chrome.runtime.sendMessage({ name: 'remove' }, {}, result => {
+                document.documentElement.setAttribute('data-reply', 'pong ' + result);
+            }));
+            """
+        let browser = Browser()
+        await browser.extensions.waitUntilLoaded()
+        try await browser.extensions.install(archive: try archive(files), id: id)
+        let paths = ["/docs/news/text", "/docs/news/image", "/docs/blog/text", "/docs/blog/image", "/docs/other/text", "/other"]
+        var routes = Dictionary(uniqueKeysWithValues: paths.map { ($0, ("Content-Type: text/plain", "ok")) })
+        routes["/"] = ("Content-Type: text/html", "<!doctype html><title>Page</title>")
+        let (server, site) = try await LocalHTTP.serve(routes)
+        defer { server.cancel() }
+        let tab = browser.newTab(url: site)
+        defer { browser.close(tab) }
+        let ready = try await reply(in: tab)
+        try #require(ready == "pong ready")
+        func requests() async throws -> [Bool] {
+            try #require(try await tab.webView.callAsyncJavaScript("""
+                return Promise.all(paths.map(path => fetch(path, {cache: 'no-store'}).then(response => response.ok, () => false)));
+                """, arguments: ["paths": paths], contentWorld: .page) as? [Bool])
+        }
+        let before = try await requests()
+        #expect(before == [false, false, false, false, true, false])
+        _ = try await tab.webView.evaluateJavaScript("""
+            document.documentElement.removeAttribute('data-reply');
+            document.dispatchEvent(new Event('removeRule'));
+            """)
+        let removed = try await reply(in: tab)
+        try #require(removed == "pong removed")
+        let after = try await requests()
+        await browser.extensions.remove(id: id)
+        #expect(after == [true, true, true, true, true, false])
+    }
+
     @Test func aChromeBuildsBackgroundStartsAndAnswersItsContentScripts() async throws {
         let browser = Browser()
         await browser.extensions.waitUntilLoaded()

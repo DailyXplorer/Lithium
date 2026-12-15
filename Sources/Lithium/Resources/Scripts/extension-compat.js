@@ -1,7 +1,7 @@
 // Run before an extension's background (ExtensionCompatibility). Chrome Web Store builds use
 // Chrome APIs WebKit doesn't have yet without checking for them: 1Password's background stopped at
-// chrome.notifications.onClicked. These are inert stand-ins, added only where missing, so WebKit's
-// own APIs win once it has them.
+// chrome.notifications.onClicked. Fill in missing APIs and adapt simple alternatives in session
+// rules to WebKit's smaller regular expression language.
 
 (() => {
   const event = () => ({ addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } });
@@ -114,10 +114,118 @@
     tts: () => ({ speak() {}, stop() {}, pause() {}, resume() {}, isSpeaking: answer(false), getVoices: answer([]) }),
   };
 
+  // WebKit accepts simple groups but rejects alternatives. Expand only flat, unquantified
+  // choices. Repeating (a|b)+ as a+ or b+ would miss mixed matches.
+  const filtersFor = (pattern) => {
+    if (typeof pattern !== 'string' || !pattern.includes('|') || pattern.length > 2000) return;
+    // Optional prefixes like (?:www.)? are independent of the choices. Skip escapes,
+    // character classes and nested groups, where a separator can have another meaning.
+    const simple = text => !/[\\[\]()|]/.test(text.replace(/\(\?:[a-zA-Z0-9._/-]+\)\?/g, ''));
+    const group = /\(\?:([a-zA-Z0-9._/-]+(?:\|[a-zA-Z0-9._/-]+)+)\)/g;
+    let filters = [''], start = 0;
+    for (const match of pattern.matchAll(group)) {
+      if ('?*+{'.includes(pattern[match.index + match[0].length] ?? ' ')) return;
+      const prefix = pattern.slice(start, match.index);
+      if (!simple(prefix)) return;
+      const options = match[1].split('|');
+      if (filters.length * options.length > 16) return;
+      filters = filters.flatMap(filter => options.map(option => filter + prefix + option));
+      start = match.index + match[0].length;
+    }
+    const tail = pattern.slice(start);
+    if (!start || !simple(tail)) return;
+    return filters.map(filter => filter + tail);
+  };
+
+  // A worker can stop between adding and removing a rule. Keep the original ID and filter
+  // with the session rules in WebKit so another worker can remove all branches together.
+  // Both API names share the session. Serialize allocation with the update that uses it.
+  // The options page can load this file through both a user script and its HTML.
+  const adapted = Symbol.for('lithium.sessionRules');
+  const firstSpare = 2 ** 30;
+  let pending;
+  const adaptSessionRules = dnr => {
+    if (!dnr?.updateSessionRules || !dnr.getSessionRules || dnr[adapted]) return;
+    const get = dnr.getSessionRules.bind(dnr);
+    const update = dnr.updateSessionRules.bind(dnr);
+    const visibleRules = rules => rules.flatMap(rule => {
+      const { _lithiumGroup: group, ...original } = rule;
+      if (!group) return [rule];
+      if (group.id !== rule.id) return [];
+      return [{ ...original, condition: { ...rule.condition, regexFilter: group.pattern } }];
+    });
+
+    // WebKit's rule store uses signed 32-bit IDs. Borrow unused IDs from the top of that
+    // range. If the extension later requests one, move its branch in the same update.
+    const prepare = async options => {
+      const existing = await get();
+      const removing = new Set(options.removeRuleIds);
+      const adding = new Set(options.addRules?.map(rule => rule.id));
+      const used = new Set([...adding, ...existing.map(rule => rule.id)]);
+      let spare = 2 ** 31 - 1;
+      const nextID = () => {
+        while (used.has(spare)) spare--;
+        if (spare < firstSpare) throw new Error('No spare session rule ID');
+        return spare--;
+      };
+      const addRules = (options.addRules ?? []).flatMap(rule => {
+        // A request can match more than one alternative. Never apply a header change twice.
+        if (!['block', 'redirect'].includes(rule.action?.type) || rule.action.redirect?.regexSubstitution) return [rule];
+        const pattern = rule.condition?.regexFilter;
+        const filters = filtersFor(pattern);
+        if (!filters) return [rule];
+        return filters.map((regexFilter, index) => ({
+          ...rule, id: index ? nextID() : rule.id, condition: { ...rule.condition, regexFilter },
+          _lithiumGroup: { id: rule.id, pattern },
+        }));
+      });
+      const removeRuleIds = [];
+      for (const rule of existing) {
+        const owner = rule._lithiumGroup?.id ?? rule.id;
+        if (removing.has(owner)) removeRuleIds.push(rule.id);
+        else if (owner !== rule.id && adding.has(rule.id)) {
+          removeRuleIds.push(rule.id);
+          addRules.push({ ...rule, id: nextID() });
+        }
+      }
+      return { ...options, removeRuleIds, addRules };
+    };
+
+    Object.defineProperties(dnr, {
+      [adapted]: { value: true },
+      updateSessionRules: { configurable: true, writable: true, value(options, callback) {
+        // Ordinary additions use native validation synchronously. Only removals, potential
+        // collisions and filters we can split require a read before the write.
+        if (!pending && !options?.removeRuleIds?.length && Array.isArray(options?.addRules)
+            && options.addRules.every(rule => rule?.id < firstSpare && !filtersFor(rule.condition?.regexFilter))) {
+          return callback ? update(options, callback) : update(options);
+        }
+        // A caller can reuse its arrays as soon as the API returns, before the read resolves.
+        const batch = structuredClone(options);
+        const result = Promise.resolve(pending).then(() => prepare(batch)).then(change => {
+          if (!callback) return update(change);
+          return new Promise(resolve => update(change, () => { resolve(); callback(); }));
+        });
+        const done = result.catch(() => {}).then(() => { if (pending === done) pending = undefined; });
+        pending = done;
+        return result;
+      } },
+      getSessionRules: { configurable: true, writable: true, value(...args) {
+        const callback = typeof args.at(-1) === 'function' ? args.pop() : null;
+        if (!callback) return Promise.resolve(pending).then(() => get(...args)).then(visibleRules);
+        Promise.resolve(pending).then(() => get(...args, rules => callback(rules && visibleRules(rules))));
+      } },
+    });
+    held.push(dnr);
+  };
+
   for (const api of new Set([globalThis.browser, globalThis.chrome])) {
     if (!api) continue;
     const manifest = api.runtime?.getManifest?.() ?? {};
     const permissions = manifest.permissions ?? [];
+    if (permissions.includes('declarativeNetRequest') || permissions.includes('declarativeNetRequestWithHostAccess')) {
+      adaptSessionRules(api.declarativeNetRequest);
+    }
     for (const [name, make] of Object.entries(byPermission)) {
       if (permissions.includes(name)) fill(api, { [name]: make(api) });
     }

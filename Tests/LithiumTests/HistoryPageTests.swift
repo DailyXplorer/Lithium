@@ -148,6 +148,9 @@ struct HistoryPageTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(rendered)
+        // A shared display rule can override the hidden attribute and leave a blank row.
+        let emptyStatusHeight = try await webView.evaluateJavaScript("$('#status').getBoundingClientRect().height") as? Double
+        #expect(emptyStatusHeight == 0)
 
         // Single delete failure: row stays in the list and error status shows.
         _ = try await webView.callAsyncJavaScript("document.querySelector('.visit .remove').click(); await call('ping')", contentWorld: .page)
@@ -162,6 +165,7 @@ struct HistoryPageTests {
             """, contentWorld: .page) as? [String: Any])
         #expect(afterDelete["rows"] as? Int == 2)
         #expect(afterDelete["statusHidden"] as? Bool == false)
+        #expect(try await webView.evaluateJavaScript("$('#status').getBoundingClientRect().height > 0") as? Bool == true)
         #expect(afterDelete["statusError"] as? Bool == true)
         #expect((afterDelete["statusText"] as? String)?.isEmpty == false)
 

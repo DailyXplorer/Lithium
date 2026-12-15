@@ -21,8 +21,8 @@
   .visit .remove { opacity: 0; border: 0; background: none; cursor: pointer; color: var(--muted); padding: 2px; border-radius: 6px; }
   .visit:hover .remove { opacity: 1; }
   .visit .remove:hover { color: var(--danger); }
-  .status { margin-top: 12px; }
-  .status.error { color: var(--danger); }
+  #status { margin-top: 12px; }
+  #status.error { color: var(--danger); }
 </style>
 </head>
 <body>
@@ -38,7 +38,7 @@
       <div class="icon" style="--src: url(lithium://pages/icon/magnifying-glass)"></div>
       <input type="search" id="query" placeholder="Search history" autofocus>
     </div>
-    <div class="hint status" id="status" role="status" hidden></div>
+    <div class="hint" id="status" role="status" hidden></div>
     <div id="list"></div>
     <div id="end"></div>
   </div>

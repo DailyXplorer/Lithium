@@ -95,6 +95,19 @@ struct SidebarPaletteTests {
         #expect(Theme.sidebarHex(space: "#D5DAF5", custom: "#123456", scheme: .dark) == "#D5DAF5")
     }
 
+    @Test(arguments: ["#FF5000", "#FF00FF", "#009900", "#656565", "#727272", "#1B1B1B"])
+    func whiteAddressTextContrastsWithItsSurface(_ hex: String) {
+        let palette = SidebarPalette(style: .solid, colorHex: hex, scheme: .light)
+        #expect(palette.isDark)
+        let background = composite(palette.surface, over: hex)
+        // Contrast uses linear light, unlike the palette's channel steps.
+        func linear(_ v: Double) -> Double {
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let light = luminance((linear(background.r), linear(background.g), linear(background.b)))
+        #expect(1.05 / (light + 0.05) >= 4.5)
+    }
+
     @Test func mediaControlsHaveTemplateImages() {
         for icon in [Phosphor.previous, .play, .pause, .next] {
             #expect(icon.image.isTemplate && icon.image.isValid)

@@ -196,7 +196,7 @@ struct SidebarPalette {
     private let steps: (tile: Double, tileHover: Double, selection: Double)
 
     /// The field and media controls stand apart from the favorite grid.
-    var surface: Color { isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.78) }
+    let surface: Color
     var edge: Color { ink.opacity(isDark ? 0.12 : 0.08) }
 
     /// Favorites and the current tab.
@@ -237,6 +237,13 @@ struct SidebarPalette {
             isDark = scheme == .dark
         }
         ink = isDark ? .white : Color(white: 0.1)
+        // Some saturated colors get white text even with a full-strength red or blue channel.
+        // Darken those fields for contrast. A 9% lift is safe below 40% in every channel.
+        if style == .solid && isDark && brightness >= 0.4 {
+            surface = .black.opacity(0.35)
+        } else {
+            surface = .white.opacity(isDark ? 0.09 : 0.78)
+        }
         if brightness < Self.nearBlack {
             overlay = tint
             // Keep the brightest neutral selection below 25% gray, including #1B1B1B.

@@ -25,6 +25,41 @@ struct SidebarChromeTests {
         UserDefaults.standard.removeObject(forKey: Preference.agentAccess)
     }
 
+    @Test func pageMenuSharesSiteFontChoicesWithSettingsAndKeepsPrivateChangesLocal() throws {
+        let browser = Browser()
+        let normal = browser.newTab(selecting: false)
+        let other = browser.newTab(selecting: false, privateStore: .nonPersistent())
+        let oldDefault = PageStyle.usesFontEverywhere
+        let host = "news.example.com"
+        let oldChoice = PageStyle.keepsSiteFont(host)
+        defer {
+            browser.close(other, remembering: false)
+            browser.close(normal, remembering: false)
+            PageStyle.setKeepsSiteFont(oldChoice, for: host)
+            PageStyle.usesFontEverywhere = oldDefault
+        }
+        PageStyle.usesFontEverywhere = true
+        PageStyle.setKeepsSiteFont(false, for: host)
+        normal.restore(url: Internal.historyURL, title: "")
+        #expect(browser.siteFontBinding(for: normal) == nil)
+        let url = try #require(URL(string: "https://\(host)/news"))
+        normal.restore(url: url, title: "")
+        other.restore(url: url, title: "")
+        let menu = try #require(browser.siteFontBinding(for: normal))
+        #expect(!menu.wrappedValue)
+        menu.wrappedValue = true
+        #expect(PageStyle.siteFontDomains.contains("example.com"))
+        let privateMenu = try #require(browser.siteFontBinding(for: other))
+        #expect(privateMenu.wrappedValue)
+        privateMenu.wrappedValue = false
+        #expect(PageStyle.usesPageFont(url, privateSession: other.privateSession))
+        #expect(!PageStyle.usesPageFont(url))
+        menu.wrappedValue = false
+        #expect(PageStyle.usesPageFont(url))
+        browser.changePageFont { PageStyle.usesFontEverywhere = false }
+        #expect(browser.siteFontBinding(for: normal) == nil)
+    }
+
     /// There is no top bar: the page card reaches the top margin, and the address bar lives inside
     /// the sidebar with its prompt and stripped host display.
     @Test func addressBarLivesInSidebarWithNoTopBar() async throws {

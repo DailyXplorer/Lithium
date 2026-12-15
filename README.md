@@ -76,6 +76,8 @@ A local file gets read access to its own folder, so relative images and links to
 
 ## DM Sans on every site
 
+To restore a site's own font, choose **Use This Site’s Font** in the sidebar's three-dot menu or turn it on under the address bar's lock. Open pages on that site change without a reload. Choose it again to use your preferred font. Private tabs keep the choice only for that private session.
+
 Websites render in DM Sans instead of their own fonts (Settings › Appearance, on by default). Elements whose own font is an icon font (Font Awesome, Material Symbols, Glyphicons, or any font drawing Private Use Area glyphs), a monospace font or a math font keep it, along with everything inside them. `Resources/Scripts/page-font.js` finds them by briefly lifting the override on new content and reading the font the site chose, before it paints. The first pass covers everything the page has parsed so far. Lithium watches for changes from that pass on. Websites get the bundled TTF to avoid decompressing it on each load. The reader and Lithium's own pages use the smaller WOFF2 made by `scripts/make-web-font.py`.
 
 ## Sleeping tabs

@@ -38,9 +38,11 @@ struct PageColorPickerTests {
     private func keepingSidebarSettings() -> () -> Void {
         let defaults = UserDefaults.standard
         let style = defaults.object(forKey: Preference.sidebarStyle), color = defaults.object(forKey: Preference.sidebarColor)
+        let start = defaults.object(forKey: Preference.startColor)
         return {
             defaults.set(style, forKey: Preference.sidebarStyle)
             defaults.set(color, forKey: Preference.sidebarColor)
+            defaults.set(start, forKey: Preference.startColor)
         }
     }
 
@@ -137,6 +139,35 @@ struct PageColorPickerTests {
         let unmoved = try #require(PageColorPicker.screenRect(of: swatch, viewport: still, in: webView))
         #expect(abs(unmoved.minX - moved.minX - 80) < 0.5)
         #expect(abs(moved.minY - unmoved.minY - 60) < 0.5)
+    }
+
+    @Test(arguments: ["#swatches .automatic", "#swatches .swatch:not(.automatic)", "#start-swatches .swatch"])
+    func aSwatchEndsTheDragAndDiscardsPendingColors(_ selector: String) async throws {
+        let browser = Browser()
+        browser.colorPicker.present = { _, _ in }
+        let restore = keepingSidebarSettings()
+        let (webView, window) = try await settingsInWindow(browser)
+        defer { window.close(); restore() }
+        let writes = try await webView.callAsyncJavaScript("""
+            const well = selector.startsWith('#start-') ? $('#start-custom-color') : $('#custom-color');
+            const sent = [];
+            // Hold the first save until the swatch wins. A late panel change must also be ignored.
+            let release;
+            const pending = new Promise(resolve => { release = resolve; });
+            well.oninput = event => { sent.push(event.target.value); return pending; };
+            well.click();
+            colorPicked('#111111');
+            colorPicked('#222222');
+            $(selector).click();
+            release();
+            await pending;
+            colorPicked('#333333');
+            await pending;
+            well.click();
+            colorPicked('#444444');
+            return sent;
+            """, arguments: ["selector": selector], contentWorld: .page)
+        #expect(writes as? [String] == ["#111111", "#444444"])
     }
 
     @Test func aPickedColorReachesTheSetting() async throws {

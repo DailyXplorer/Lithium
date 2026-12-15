@@ -673,12 +673,12 @@
     }) : [el('div', { className: 'empty', textContent: 'No sites. Pages on this Mac always keep theirs.' })]));
     $('#swatches').querySelectorAll('.swatch').forEach((s) => s.remove());
     const automatic = el('button', { className: 'swatch automatic' + (appearance.automaticColor ? ' on' : ''), title: 'Follow system appearance' });
-    automatic.onclick = () => call('resetSidebarColor').then(render);
+    automatic.onclick = () => chooseSwatch('resetSidebarColor');
     $('#swatches').insertBefore(automatic, $('#custom-color'));
     SWATCHES.forEach((color) => {
       const swatch = el('button', { className: 'swatch' + (!appearance.automaticColor && color.toUpperCase() === appearance.sidebarColor.toUpperCase() ? ' on' : ''), title: color });
       swatch.style.background = color;
-      swatch.onclick = () => call('setSidebarColor', color).then(render);
+      swatch.onclick = () => chooseSwatch('setSidebarColor', color);
       $('#swatches').insertBefore(swatch, $('#custom-color'));
     });
     $('#custom-color').value = appearance.sidebarColor.toLowerCase();
@@ -693,7 +693,7 @@
     START_SWATCHES.forEach((color) => {
       const swatch = el('button', { className: 'swatch' + (color.toUpperCase() === start.color.toUpperCase() ? ' on' : ''), title: color });
       swatch.style.background = color;
-      swatch.onclick = () => call('setStartColor', color).then(render);
+      swatch.onclick = () => chooseSwatch('setStartColor', color);
       $('#start-swatches').insertBefore(swatch, $('#start-custom-color'));
     });
     $('#start-custom-color').value = start.color.toLowerCase();
@@ -892,38 +892,47 @@
   document.querySelectorAll('#reveal button').forEach((button) => {
     button.onclick = () => call('setSidebarReveal', button.dataset.value).then(render);
   });
-  $('#custom-color').oninput = (event) => call('setSidebarColor', event.target.value).then(render);
+  // A preset ends the drag. Ignore both queued samples and replies from a previous panel session.
+  let picking = null;
+  const chooseSwatch = (action, color) => {
+    picking = null;
+    return call(action, color).then(render);
+  };
+  const savePick = async (action, value) => {
+    const session = picking;
+    const state = await call(action, value);
+    if (picking === session) render(state);
+  };
+  $('#custom-color').oninput = (event) => savePick('setSidebarColor', event.target.value);
   document.querySelectorAll('#start-kind button').forEach((button) => {
     button.onclick = () => call('setStartBackground', button.dataset.value).then(render);
   });
-  $('#start-custom-color').oninput = (event) => call('setStartColor', event.target.value).then(render);
-  const setGradient = () => call('setStartGradient', { from: $('#start-from').value, to: $('#start-to').value }).then(render);
+  $('#start-custom-color').oninput = (event) => savePick('setStartColor', event.target.value);
+  const setGradient = () => savePick('setStartGradient', { from: $('#start-from').value, to: $('#start-to').value });
   $('#start-from').oninput = setGradient;
   $('#start-to').oninput = setGradient;
   // WebKit's own color popover opens far from the swatch in Lithium's window, so Lithium's picker
   // is used. A drag sends many colors and each rebuilds the settings: one goes at a time.
-  let picking = null, picked = null, sending = false;
-  const sendPicked = async () => {
-    sending = true;
+  window.colorPicked = async (hex) => {
+    const session = picking;
+    if (!session) return;
+    session.latest = hex;
+    if (session.sending) return;
+    session.sending = true;
     try {
-      while (picked !== null && picking) {
-        picking.value = picked.toLowerCase();
-        picked = null;
-        await picking.oninput({ target: picking });
+      while (session === picking && session.latest !== null) {
+        session.input.value = session.latest.toLowerCase();
+        session.latest = null;
+        await session.input.oninput({ target: session.input });
       }
     } finally {
-      sending = false;
+      session.sending = false;
     }
-  };
-  window.colorPicked = (hex) => {
-    if (!picking) return;
-    picked = hex;
-    if (!sending) sendPicked();
   };
   document.querySelectorAll('input[type=color]').forEach((input) => {
     input.addEventListener('click', (event) => {
       event.preventDefault();
-      picking = input;
+      picking = { input, latest: null, sending: false };
       const { x, y, width, height } = input.getBoundingClientRect();
       // Pinch zoom scales and pans the visual viewport, which the rect doesn't count.
       const { offsetLeft, offsetTop, scale } = visualViewport;

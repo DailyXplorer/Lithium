@@ -12,19 +12,6 @@ import WebKit
 struct UISnapshotTests {
     private let directory = URL(filePath: ProcessInfo.processInfo.environment["LITHIUM_SNAPSHOT_DIR"] ?? "/tmp")
 
-    @Test func shieldSnapshots() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        Theme.registerFonts()
-        let updated = DateComponents(calendar: .current, year: 2026, month: 10, day: 2).date
-        for isOn in [true, false] {
-            for isDark in [false, true] {
-                let view = ShieldView(host: "youtube.com", isOn: .constant(isOn), updated: updated)
-                let png = try render(view, isDark: isDark)
-                try png.write(to: directory.appending(path: "shield-\(isOn ? "on" : "off")-\(isDark ? "dark" : "light").png"))
-            }
-        }
-    }
-
     /// The PDF viewer's strip, for a PDF from the web and for a file on disk, which adds Show in Finder.
     @Test func pdfToolbarSnapshots() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -347,7 +334,7 @@ struct UISnapshotTests {
         }
     }
 
-    /// The lock's panel with its two switches, on and off, each one right-aligned in its row.
+    /// The site's panel with its two switches, on and off, each one right-aligned in its row.
     @Test func siteInfoProtectionsSnapshots() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         Theme.registerFonts()

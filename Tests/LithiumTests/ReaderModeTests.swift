@@ -741,6 +741,11 @@ private final class MenuMessages: NSObject, WKScriptMessageHandler {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil))
 struct ReaderTabTests {
+    /// Most of these follow the button's check, which is off by default: on unless a test says otherwise.
+    init() {
+        UserDefaults.standard.set(true, forKey: Preference.readerButton)
+    }
+
     private func pages() throws -> (article: URL, other: URL) {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -895,12 +900,13 @@ struct ReaderTabTests {
         #expect(tab.commits == commits)
     }
 
-    /// Turned off, the button asks pages nothing; the shortcut still opens the reader.
-    @Test func buttonTurnedOffAsksNothing() async throws {
+    /// The button is off until Settings turns it on, and off it asks pages nothing; the ⋯ menu and
+    /// the shortcut still open the reader.
+    @Test func buttonOffByDefaultAsksNothing() async throws {
         let (article, _) = try pages()
+        UserDefaults.standard.removeObject(forKey: Preference.readerButton)
+        defer { UserDefaults.standard.removeObject(forKey: Preference.readerButton) }
         let browser = Browser()
-        browser.setReaderButton(false)
-        defer { browser.setReaderButton(true) }
         browser.newTab(url: article)
         let tab = try #require(browser.commandWindow.selectedTab)
         #expect(await waitUntil(10) { tab.commits > 0 && !tab.isLoading })

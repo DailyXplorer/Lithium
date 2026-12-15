@@ -13,6 +13,24 @@ struct PeekZoneTests {
     }
 }
 
+/// What leads the address bar: a secure page shows nothing, only one that isn't secure keeps a mark,
+/// and typing or a page that isn't on the web shows the search glass.
+@MainActor
+struct AddressBarMarkTests {
+    @Test func onlyAPageThatIsNotSecureMarksTheBar() throws {
+        typealias Mark = AddressBar.LeadingMark
+        let secure = try #require(URL(string: "https://example.com/"))
+        let plain = try #require(URL(string: "http://neverssl.com/"))
+        let settings = try #require(URL(string: "lithium://settings"))
+        #expect(Mark(url: secure, connection: .secure, isEditing: false) == .nothing)
+        #expect(Mark(url: plain, connection: .notEncrypted, isEditing: false) == .notSecure)
+        #expect(Mark(url: secure, connection: .certificateNotValid, isEditing: false) == .notSecure)
+        #expect(Mark(url: secure, connection: .secure, isEditing: true) == .search)
+        #expect(Mark(url: nil, connection: nil, isEditing: false) == .search)
+        #expect(Mark(url: settings, connection: .notEncrypted, isEditing: false) == .search)
+    }
+}
+
 /// The sidebar chrome (nav row, address bar, tool row, and hidden-sidebar peek) in an off-screen
 /// browser window. Runs a whole Browser, so only in a throwaway home folder.
 @MainActor
@@ -82,6 +100,27 @@ struct SidebarChromeTests {
         let pageRect = topLeftFrame(of: tab.webView, in: content)
         #expect(abs(pageRect.minY - Layout.margin) <= 1, "no top bar above the page card: \(pageRect)")
         #expect(abs(pageRect.minX - Layout.sidebarWidth) <= 1, "page card starts beside the sidebar: \(pageRect)")
+    }
+
+    /// At rest the address bar is the sidebar's gray, the current tab's, rather than a white field.
+    @Test func addressBarRestsInTheCurrentTabsGray() async throws {
+        let (listener, base) = try await LocalHTTP.serve(["/": ("Content-Type: text/html", "<p>hello</p>")])
+        defer { listener.cancel() }
+        let (browser, _, window) = try await shownBrowser(sidebarVisible: true, url: base)
+        defer {
+            browser.tabs.forEach(browser.close)
+            window.orderOut(nil)
+        }
+        let content = try #require(window.contentView)
+        let field = topLeftFrame(of: try #require(addressField(in: window)), in: content)
+        let list = try #require(allSubviews(in: content).compactMap { $0 as? NSScrollView }
+            .map { topLeftFrame(of: $0, in: content) }
+            .filter { $0.maxX <= Layout.sidebarWidth }.max { $0.height < $1.height })
+        // Past the host's text, and in the current tab's left padding, away from its icon and title.
+        let bar = CGPoint(x: field.maxX - 4, y: field.midY)
+        let row = CGPoint(x: list.minX + 6, y: list.minY + 17)
+        let pixels = colors(at: [bar, row], in: window)
+        #expect(pixels.count == 2 && pixels.areAlike, "address bar \(pixels.first ?? []) against the current tab \(pixels.last ?? [])")
     }
 
     /// A hidden player gives the entire space above the toolbar back to the tabs.

@@ -17,9 +17,10 @@ enum ReaderMode {
         return !MarkdownReader.handles(url)
     }
 
-    /// The address bar's button; ⇧⌘R works without it.
+    /// The address bar's button, off unless Settings asks for it: the bar stays quiet, and the ⋯ menu
+    /// and ⇧⌘R open the reader without it. Off, pages are not even asked whether they are articles.
     static var showsButton: Bool {
-        get { UserDefaults.standard.object(forKey: Preference.readerButton) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: Preference.readerButton) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: Preference.readerButton) }
     }
 
